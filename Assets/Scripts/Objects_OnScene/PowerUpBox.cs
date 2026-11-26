@@ -3,10 +3,11 @@ using Fusion;
 
 public class PowerUpBox : NetworkBehaviour
 {
-    public enum PowerUpType { Armor, Gun, Drill, Missile } // Thêm loại Gun
+    public enum PowerUpType { Armor, Gun, Drill, Missile , Heal } // Thêm loại Gun
     public PowerUpType myType = PowerUpType.Armor;
 
     public float respawnTime = 10f;
+    public float healAmount = 40f;   // chỉ dùng khi myType = Heal
     [Networked] private NetworkBool isHidden { get; set; }
     private float hideTimer = 0f;
 
@@ -40,29 +41,28 @@ public class PowerUpBox : NetworkBehaviour
 
     void OnTriggerEnter(Collider other)
     {
-        // Chỉ Host xử lý ăn hộp
         if (!Object.HasStateAuthority || isHidden) return;
 
         NetworkCarController car = other.GetComponentInParent<NetworkCarController>();
+        if (car == null || !car.IsReady || car.IsDead) return;
 
-        if (car != null && !car.IsDead)
+        if (myType == PowerUpType.Heal)
         {
-            // TÌM SCRIPT KÉO HÀNG CỦA CHIẾC XE NÀY
+            // Hồi máu không phải power-up: không xóa power-up đang giữ, người kéo hàng vẫn ăn được.
+            if (!car.ServerHeal(healAmount)) return;   // máu đầy: để lại hộp
+        }
+        else
+        {
             NetworkTowController towCtrl = car.GetComponent<NetworkTowController>();
-
-            // BÍ QUYẾT FIX LỖI: Kiểm tra xem biến AttachedCargo có đang rỗng không
-            // Nếu không rỗng (Tức là ĐANG KÉO HÀNG) -> TỪ CHỐI CHO ĂN!
             if (towCtrl != null && towCtrl.AttachedCargo != null)
             {
                 Debug.Log(">> HỘP QUÀ TỪ CHỐI: XE NÀY ĐANG BẬN KÉO HÀNG! <<");
-                return; // Thoát hàm ngay lập tức
+                return;
             }
-
             car.GivePowerUp(myType);
-
-            // Ẩn hộp đi
-            isHidden = true;
-            hideTimer = respawnTime;
         }
+
+        isHidden = true;
+        hideTimer = respawnTime;
     }
 }

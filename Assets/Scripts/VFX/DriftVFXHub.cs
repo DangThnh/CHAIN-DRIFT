@@ -12,6 +12,7 @@ public class DriftVFXHub : MonoBehaviour
     static void ResetStatics() { Instance = null; }
 
     const int MaxFin = 320, MaxImpact = 96;
+    const int MaxCollision = 48;
     const int MaxPoints = 16000;   // điểm lưới tối đa cho MỘT nhóm khói
     const int MaxVerts = 60000;    // đỉnh tối đa cho TOÀN BỘ khói mỗi frame
 
@@ -49,6 +50,9 @@ public class DriftVFXHub : MonoBehaviour
     }
 
     ParticleSystem finPS, impactPS;
+    ParticleSystem collisionPS;
+    Vector2 collSize;
+    float collLife;
     Material smokeMat, finMat, impactMat;
     Mesh smokeMesh, finMesh;
     Texture2D ownedTex;
@@ -188,6 +192,24 @@ public class DriftVFXHub : MonoBehaviour
             ts.startFrame = new ParticleSystem.MinMaxCurve(0f, 1f);   // chọn ngẫu nhiên một ô
             ts.cycleCount = 1;
         }
+
+        // Hiệu ứng va chạm: cùng hình với impact nhưng luôn quay mặt về camera
+        collSize = cfg.collisionSize;
+        collLife = cfg.collisionLifetime;
+        collisionPS = MakeSystem("Collision", impactMat, MaxCollision, ParticleSystemRenderMode.Billboard, null, false);
+        SetSize(collisionPS, Curve(cfg.steppedMotion, new[] { 0f, 0.4f, 0.75f }, new[] { 0.7f, 1f, 1.15f }));
+        if (cols * rows > 1)
+        {
+            var cts = collisionPS.textureSheetAnimation;
+            cts.enabled = true;
+            cts.mode = ParticleSystemAnimationMode.Grid;
+            cts.numTilesX = cols;
+            cts.numTilesY = rows;
+            cts.animation = ParticleSystemAnimationType.WholeSheet;
+            cts.frameOverTime = new ParticleSystem.MinMaxCurve(0f);
+            cts.startFrame = new ParticleSystem.MinMaxCurve(0f, 1f);
+            cts.cycleCount = 1;
+        }
     }
 
     ParticleSystem MakeSystem(string name, Material mat, int max, ParticleSystemRenderMode mode, Mesh mesh, bool is3D)
@@ -259,6 +281,23 @@ public class DriftVFXHub : MonoBehaviour
         p.rotation = rotDeg;
         p.startLifetime = life;
         impactPS.Emit(p, 1);
+    }
+
+    public void SpawnCollision(Vector3 pos, Vector3 normal, float intensity)
+    {
+        if (collisionPS == null) return;
+        intensity = Mathf.Clamp01(intensity);
+        int count = intensity > 0.6f ? 2 : 1;
+        for (int i = 0; i < count; i++)
+        {
+            var p = new ParticleSystem.EmitParams();
+            p.position = pos + normal * (0.25f + 0.2f * i) + Random.insideUnitSphere * 0.1f;
+            p.velocity = normal * 1.5f;
+            p.startSize = Mathf.Lerp(collSize.x, collSize.y, intensity) * (i == 0 ? 1f : 0.65f);
+            p.rotation = Random.Range(0f, 360f);
+            p.startLifetime = collLife;
+            collisionPS.Emit(p, 1);
+        }
     }
 
     // ---------------- Cập nhật và dựng khói ----------------

@@ -122,6 +122,23 @@ public class NetworkCarController : NetworkBehaviour
         isDrifting && Mathf.Abs(steerInput) >= driftMinSteer
         && groundedWheels > 0 && currentSpeedKmh >= driftMinSpeedKmh && !IsDead;
 
+    [Header("Va chạm")]
+    public float impactVfxMinSpeed = 8f;      // m/s tương đối tối thiểu để hiện hiệu ứng (khoảng 29 km/h)
+    public float impactVfxMaxSpeed = 25f;     // tốc độ ứng với hiệu ứng lớn nhất
+    public float impactVfxCooldown = 0.2f;    // giây giữa hai hiệu ứng của cùng một xe
+    public float crashDamage = 10f;           // xe KHÔNG có Giáp/Khoan đâm xuyên vật thể phá được
+    public float crashMinSpeedKmh = 15f;      // dưới tốc độ này không mất máu
+    public float crashDamageCooldown = 0.6f;  // chống bị trừ máu nhiều lần khi đâm xuyên nhiều mảnh liền nhau
+    public float crashFlashSeconds = 0.5f;
+    public float crashSlowSeconds = 1.0f;
+    [Range(0.2f, 1f)] public float crashSlowSpeedFactor = 0.65f;  // trần tốc độ khi bị giảm tốc (so với tốc độ tối đa)
+    public float crashSlowResponse = 8f;      // tốc độ kéo xe về mức trần (1/giây)
+
+    [Networked] private TickTimer HitFlashTimer { get; set; }
+    [Networked] private TickTimer ImpactSlowTimer { get; set; }
+
+    private float nextImpactFxTime, nextCrashTime, lastLocalFxTime;
+
     //POWER UP SUNG!!!
     [Header("Power-Ups: GUNS")]
     public GameObject crosshairUI; // Kéo cục Image Crosshair ngoài Canvas vào đây
@@ -428,6 +445,16 @@ public class NetworkCarController : NetworkBehaviour
             ServerBoostTick(realDrift);
         }
 
+        // Giảm tốc tạm thời sau khi đâm xuyên vật thể phá được. Chạy trên mọi máy theo biến mạng nên prediction khớp nhau.
+        if ((ImpactSlowTimer.RemainingTime(Runner) ?? 0f) > 0f)
+        {
+            float cap = (maxSpeedKmh / 3.6f) * crashSlowSpeedFactor;
+            Vector3 v = rb.linearVelocity;
+            float sp = v.magnitude;
+            if (sp > cap)
+                rb.linearVelocity = v * Mathf.Lerp(1f, cap / sp, Mathf.Clamp01(crashSlowResponse * Runner.DeltaTime));
+        }
+
         // Chỉ tác động lực lái khi xe đã tiếp đất
         if (groundedWheels > 0)
         {
@@ -499,6 +526,79 @@ public class NetworkCarController : NetworkBehaviour
         }
     }
 
+    // Server: xe vừa đâm xuyên một vật thể phá được (DestructibleObject gọi)
+    public void ServerOnBreakThrough(Vector3 point)
+    {
+        if (!Object.HasStateAuthority || !IsReady || IsDead || rb == null) return;
+
+        float speed = rb.linearVelocity.magnitude;
+        bool shielded = IsArmored || IsDrilling;
+
+        if (!shielded && speed * 3.6f >= crashMinSpeedKmh && Time.time >= nextCrashTime)
+        {
+            nextCrashTime = Time.time + crashDamageCooldown;
+            HitFlashTimer = TickTimer.CreateFromSeconds(Runner, crashFlashSeconds);
+            ImpactSlowTimer = TickTimer.CreateFromSeconds(Runner, crashSlowSeconds);
+            RPC_TakeDamage(crashDamage);
+        }
+
+        if (speed >= impactVfxMinSpeed && Time.time >= nextImpactFxTime)
+        {
+            nextImpactFxTime = Time.time + impactVfxCooldown;
+            Vector3 n = speed > 0.1f ? -rb.linearVelocity.normalized : Vector3.up;
+            RPC_CollisionFx(point, n, Mathf.InverseLerp(impactVfxMinSpeed, impactVfxMaxSpeed, speed));
+        }
+    }
+
+    // Server: hồi máu ngay. Trả về false nếu máu đã đầy hoặc xe không hợp lệ (hộp không bị tiêu thụ).
+    public bool ServerHeal(float amount)
+    {
+        if (!Object.HasStateAuthority || IsDead) return false;
+        if (CurrentHealth >= maxHealth - 0.01f) return false;
+        CurrentHealth = Mathf.Min(maxHealth, CurrentHealth + amount);
+        return true;
+    }
+
+    // Phát hiện va chạm để vẽ hiệu ứng. Server xử lý mọi xe; chủ xe trên Client tự vẽ ngay để không bị trễ.
+    void CheckImpactVfx(Collision c)
+    {
+        if (!IsReady || IsDead) return;
+        bool server = Object.HasStateAuthority;
+        if (!server && !HasInputAuthority) return;                 // máy khác nhận qua RPC
+        if (Time.time < nextImpactFxTime) return;
+        if (((1 << c.gameObject.layer) & drivableLayer) != 0) return;   // chạm mặt đường: bỏ qua
+
+        float speed = c.relativeVelocity.magnitude;
+        if (speed < impactVfxMinSpeed) return;
+
+        NetworkCarController other = c.gameObject.GetComponentInParent<NetworkCarController>();
+        if (other != null && other.IsReady
+     && other.Object.InputAuthority.RawEncoded < Object.InputAuthority.RawEncoded) return;   // xe đâm xe: chỉ một bên phát hiệu ứng
+
+        nextImpactFxTime = Time.time + impactVfxCooldown;
+        ContactPoint cp = c.GetContact(0);
+        float k = Mathf.InverseLerp(impactVfxMinSpeed, impactVfxMaxSpeed, speed);
+
+        if (server)
+        {
+            RPC_CollisionFx(cp.point, cp.normal, k);
+        }
+        else
+        {
+            lastLocalFxTime = Time.time;
+            var hub = DriftVFXHub.Instance;
+            if (hub != null) hub.SpawnCollision(cp.point, cp.normal, k);
+        }
+    }
+
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All)]
+    public void RPC_CollisionFx(Vector3 point, Vector3 normal, float intensity)
+    {
+        // Chủ xe (không phải Host) đã tự vẽ lúc va chạm thì bỏ bản từ server
+        if (HasInputAuthority && !Object.HasStateAuthority && Time.time - lastLocalFxTime < 0.5f) return;
+        var hub = DriftVFXHub.Instance;
+        if (hub != null) hub.SpawnCollision(point, normal, intensity);
+    }
     //Hàm vẽ
     public override void Render()
     {
@@ -613,7 +713,9 @@ public class NetworkCarController : NetworkBehaviour
             else if (MyTeam == PlayerTeam.Hunter) targetMat = hunterMaterial;
 
             bool lowHealth = CurrentHealth > 0 && CurrentHealth <= (maxHealth * 0.3f);
-            if (lowHealth && targetMat != null)
+            bool flashing = (HitFlashTimer.RemainingTime(Runner) ?? 0f) > 0f;
+
+            if ((lowHealth || flashing) && targetMat != null)
             {
                 if (blinkMat == null) blinkMat = new Material(targetMat);
                 if (blinkSource != targetMat)
@@ -621,7 +723,8 @@ public class NetworkCarController : NetworkBehaviour
                     blinkMat.CopyPropertiesFromMaterial(targetMat);
                     blinkSource = targetMat;
                 }
-                float blink = Mathf.PingPong(Time.time * 5f, 1f);
+                float blink = flashing ? Mathf.Max(0.5f, Mathf.PingPong(Time.time * 14f, 1f))
+                                       : Mathf.PingPong(Time.time * 5f, 1f);
                 blinkMat.color = Color.Lerp(targetMat.color, Color.red, blink);
                 if (carBodyRenderer.sharedMaterial != blinkMat) carBodyRenderer.sharedMaterial = blinkMat;
             }
@@ -883,6 +986,8 @@ public class NetworkCarController : NetworkBehaviour
 
     void OnCollisionEnter(Collision collision)
     {
+        CheckImpactVfx(collision);
+
         if (!Object.HasStateAuthority) return;
 
         if (IsArmored)
@@ -986,6 +1091,9 @@ public class NetworkCarController : NetworkBehaviour
 
         ClearAllPowerUps();
         DriftCharge = 0f;
+        HitFlashTimer = default;
+        ImpactSlowTimer = default;
+
         ApplyAliveState(false);
 
         // NẾU ĐANG KÉO HÀNG MÀ CHẾT -> ÉP ĐỨT DÂY XÍCH NGAY LẬP TỨC!

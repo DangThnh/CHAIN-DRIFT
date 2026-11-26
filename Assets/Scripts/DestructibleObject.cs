@@ -19,36 +19,29 @@ public class DestructibleObject : MonoBehaviour
     {
         if (isBroken) return;
 
+        NetworkCarController car = null;
         bool canBreakIt = false;
 
-        // ĐIỀU KIỆN 1: Là khối Cargo
         if (other.CompareTag(breakerTag))
         {
-            canBreakIt = true;
+            canBreakIt = true;                                   // Cargo
         }
-        // ĐIỀU KIỆN 2: Là xe của người chơi đang Bọc Thép hoặc đang Khoan
         else
         {
-            NetworkCarController car = other.GetComponentInParent<NetworkCarController>();
-            if (car != null && (car.IsArmored || car.IsDrilling))
-            {
-                canBreakIt = true;
-            }
-            
+            car = other.GetComponentInParent<NetworkCarController>();
+            if (car != null && car.IsReady) canBreakIt = true;   // MỌI xe đều phá được
         }
+        if (!canBreakIt) return;
 
-        if (canBreakIt)
-        {
-            // Lấy vận tốc của vật thể tông vào để ép gạch văng theo hướng đó
-            Vector3 impactVel = Vector3.zero;
-            Rigidbody hitRb = other.attachedRigidbody;
-            if (hitRb != null) impactVel = hitRb.linearVelocity;
+        Vector3 impactVel = Vector3.zero;
+        Rigidbody hitRb = other.attachedRigidbody;
+        if (hitRb != null) impactVel = hitRb.linearVelocity;
+        Vector3 impactPoint = other.ClosestPoint(transform.position);
 
-            // Điểm va chạm mô phỏng (lấy tọa độ của vật đụng vào)
-            Vector3 impactPoint = other.ClosestPoint(transform.position);
+        // Server tính hậu quả cho xe đâm xuyên (mất máu, nhấp nháy, giảm tốc) và hiệu ứng va chạm
+        if (car != null) car.ServerOnBreakThrough(impactPoint);
 
-            BreakIt(impactPoint, impactVel);
-        }
+        BreakIt(impactPoint, impactVel);
     }
 
     void BreakIt(Vector3 impactPoint, Vector3 impactVelocity)

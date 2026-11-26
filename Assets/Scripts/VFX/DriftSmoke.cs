@@ -75,6 +75,10 @@ public class DriftSmoke : MonoBehaviour
     public float impactBackOffset = 0.35f;
     public float impactUpOffset = 0.3f;
 
+    [Header("Hiệu ứng va chạm (dùng chung bộ hình impact)")]
+    public Vector2 collisionSize = new Vector2(1.6f, 3.2f);
+    public float collisionLifetime = 0.25f;
+
     [Header("Chuyển động")]
     public bool steppedMotion = true;
 
