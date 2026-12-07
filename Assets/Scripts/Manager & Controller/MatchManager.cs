@@ -51,8 +51,12 @@ public class MatchManager : NetworkBehaviour
 
     [Header("Win conditions")]
     public float finishDistance = 10f;   // Cargo cách đích dưới số mét này thì Defender thắng
+    public float demoFinishAtMeters = 0f;   // 0 = tắt. Lớn hơn 0: Defender thắng khi Cargo đi tới quãng đường này (để trình diễn ván ngắn trên track dài)
     public float resultSeconds = 30f;    // Thời gian hiện scoreboard
     public int finishCheckTicks = 5;
+    public bool debugProgressLog = true;   // TẠM: in tiến độ Cargo mỗi 2 giây (chỉ Host). Tắt sau khi chỉnh xong
+    private float nextProgressLog;
+    private bool finishWarned;
 
     [Networked] public NetworkCarController.PlayerTeam WinnerTeam { get; set; }
     [Networked] public byte WinReasonCode { get; set; }
@@ -114,8 +118,27 @@ public class MatchManager : NetworkBehaviour
             if (!trackWarned) { trackWarned = true; Debug.LogWarning("[MATCH] Không có TrackPath, không xét được vạch đích."); }
             return;
         }
+
+        // finishDistance là khoảng cách CÒN LẠI tới đích. Chặn không cho vượt quá nửa đường.
+        float fd = Mathf.Min(finishDistance, tp.Length * 0.5f);
+        if (fd < finishDistance && !finishWarned)
+        {
+            finishWarned = true;
+            Debug.LogWarning($"[MATCH] finishDistance ({finishDistance}) lớn hơn nửa chiều dài đường ({tp.Length:0}m). Đang dùng {fd:0}m. Hãy đặt giá trị nhỏ (ví dụ 10).");
+        }
+
         float d = tp.ProjectDistance(cargoObj.transform.position, ref finishHint);
-        if (d >= tp.Length - finishDistance)
+
+        float winAt = tp.Length - fd;
+        if (demoFinishAtMeters > 0f) winAt = Mathf.Min(winAt, demoFinishAtMeters);
+
+        if (debugProgressLog && Time.time >= nextProgressLog)
+        {
+            nextProgressLog = Time.time + 2f;
+            Debug.Log($"[MATCH] Tiến độ Cargo: {d:0}/{tp.Length:0} m, thắng khi >= {winAt:0} m");
+        }
+
+        if (d >= winAt)
             ServerFinishMatch(NetworkCarController.PlayerTeam.Defender, WinReason.CargoReachedFinish);
     }
 
@@ -301,6 +324,8 @@ public class MatchManager : NetworkBehaviour
         matchStartTick = Runner.Tick.Raw;
         finishHint = 0;
         trackWarned = false;
+        finishWarned = false;
+        nextProgressLog = 0f;
         MatchStats.Reset();
 
         State = MatchState.Playing;

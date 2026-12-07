@@ -1,7 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Công cụ Editor: dựng mặt đường + tường chắn từ các waypoint. Chạy bằng chuột phải > Build Track.
+// Công cụ Editor: dựng mặt đường và tường chắn từ các waypoint. Chuột phải vào tiêu đề component, chọn Build Track.
+// Đường được CHIA THÀNH ĐOẠN (mặc định khoảng 200 m) để Unity chỉ vẽ các đoạn trong tầm nhìn.
 public class TrackMeshBuilder : MonoBehaviour
 {
     [Header("Input")]
@@ -9,7 +10,7 @@ public class TrackMeshBuilder : MonoBehaviour
 
     [Header("Road")]
     public float roadWidth = 14f;
-    public float sampleSpacing = 4f;     // Khoảng cách giữa 2 mặt cắt (mét)
+    public float sampleSpacing = 4f;
     public Material roadMaterial;
 
     [Header("Walls")]
@@ -17,7 +18,10 @@ public class TrackMeshBuilder : MonoBehaviour
     public float wallHeight = 2f;
     public float wallThickness = 0.8f;
     public Material wallMaterial;
-    public PhysicsMaterial wallPhysicsMaterial; // Vật liệu vật lý cho collider tường
+    public PhysicsMaterial wallPhysicsMaterial;
+
+    [Header("Chia đoạn")]
+    public int samplesPerChunk = 50;     // 50 mẫu x 4 m = khoảng 200 m mỗi đoạn
 
     [Header("Layer")]
     public string drivableLayerName = "Drivable";
@@ -28,7 +32,6 @@ public class TrackMeshBuilder : MonoBehaviour
         public List<Vector3> verts = new List<Vector3>();
         public List<int> tris = new List<int>();
 
-        // Tự lật chiều tam giác sao cho mặt trước hướng về 'outward'
         public void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 outward)
         {
             if (Vector3.Dot(Vector3.Cross(b - a, c - a), outward) < 0f)
@@ -56,6 +59,8 @@ public class TrackMeshBuilder : MonoBehaviour
             Debug.LogError("[TrackMeshBuilder] Không tìm thấy layer '" + drivableLayerName + "'.");
             return;
         }
+        int wallLayerIdx = LayerMask.NameToLayer(wallLayerName);
+        if (wallLayerIdx < 0) wallLayerIdx = 0;
 
         ClearChild("Road");
         ClearChild("Walls");
@@ -68,21 +73,25 @@ public class TrackMeshBuilder : MonoBehaviour
             Vector3 tan = pts[Mathf.Min(i + 1, n - 1)] - pts[Mathf.Max(i - 1, 0)];
             tan.y = 0f;
             if (tan.sqrMagnitude < 1e-6f) tan = Vector3.forward;
-            rights[i] = Vector3.Cross(Vector3.up, tan.normalized); // luôn nằm ngang, không nghiêng đường
+            rights[i] = Vector3.Cross(Vector3.up, tan.normalized);
         }
 
-        MeshData road = new MeshData();
-        MeshData walls = new MeshData();
-        float hw = roadWidth * 0.5f;
+        int per = Mathf.Max(10, samplesPerChunk);
+        int chunks = Mathf.Max(1, Mathf.CeilToInt((n - 1) / (float)per));
+        var road = new MeshData[chunks];
+        var walls = new MeshData[chunks];
+        for (int c = 0; c < chunks; c++) { road[c] = new MeshData(); walls[c] = new MeshData(); }
 
+        float hw = roadWidth * 0.5f;
         for (int i = 0; i < n - 1; i++)
         {
+            int c = Mathf.Min(i / per, chunks - 1);
             Vector3 La = pts[i] - rights[i] * hw, Ra = pts[i] + rights[i] * hw;
             Vector3 Lb = pts[i + 1] - rights[i + 1] * hw, Rb = pts[i + 1] + rights[i + 1] * hw;
-            road.AddQuad(La, Lb, Rb, Ra, Vector3.up);
+            road[c].AddQuad(La, Lb, Rb, Ra, Vector3.up);
 
             if (!buildWalls) continue;
-            foreach (int s in new[] { -1, 1 })
+            for (int s = -1; s <= 1; s += 2)
             {
                 float inner = s * hw;
                 float outer = s * (hw + wallThickness);
@@ -95,25 +104,26 @@ public class TrackMeshBuilder : MonoBehaviour
                 Vector3 ot1 = pts[i + 1] + rights[i + 1] * outer + Vector3.up * wallHeight;
                 Vector3 ob1 = pts[i + 1] + rights[i + 1] * outer + Vector3.down * 0.3f;
 
-                walls.AddQuad(ib0, ib1, it1, it0, -rights[i] * s);   // mặt trong, hướng vào đường
-                walls.AddQuad(it0, it1, ot1, ot0, Vector3.up);       // mặt trên
-                walls.AddQuad(ot0, ot1, ob1, ob0, rights[i] * s);    // mặt ngoài
+                walls[c].AddQuad(ib0, ib1, it1, it0, -rights[i] * s);
+                walls[c].AddQuad(it0, it1, ot1, ot0, Vector3.up);
+                walls[c].AddQuad(ot0, ot1, ob1, ob0, rights[i] * s);
             }
         }
 
-        CreateChild("Road", road, roadMaterial, drivable);
-
-        int wallLayerIdx = LayerMask.NameToLayer(wallLayerName);
-        if (wallLayerIdx < 0) wallLayerIdx = 0;   // chưa tạo layer thì dùng Default
-        if (buildWalls) CreateChild("Walls", walls, wallMaterial, wallLayerIdx);
-
-        if (buildWalls && wallPhysicsMaterial != null)
+        Transform roadRoot = MakeRoot("Road", drivable);
+        Transform wallRoot = buildWalls ? MakeRoot("Walls", wallLayerIdx) : null;
+        long tris = 0;
+        for (int c = 0; c < chunks; c++)
         {
-            Transform w = transform.Find("Walls");
-            if (w != null) w.GetComponent<MeshCollider>().sharedMaterial = wallPhysicsMaterial;
+            CreateChild(roadRoot, "Road_" + c, road[c], roadMaterial, drivable, null);
+            tris += road[c].tris.Count / 3;
+            if (buildWalls)
+            {
+                CreateChild(wallRoot, "Walls_" + c, walls[c], wallMaterial, wallLayerIdx, wallPhysicsMaterial);
+                tris += walls[c].tris.Count / 3;
+            }
         }
-
-        Debug.Log("[TrackMeshBuilder] Đã dựng đường: " + n + " mặt cắt.");
+        Debug.Log("[TrackMeshBuilder] Đã dựng đường: " + n + " mặt cắt, " + chunks + " đoạn, " + tris + " tam giác tổng.");
     }
 
     public List<Vector3> SamplePath()
@@ -145,15 +155,26 @@ public class TrackMeshBuilder : MonoBehaviour
     void ClearChild(string childName)
     {
         Transform t = transform.Find(childName);
-        if (t != null) DestroyImmediate(t.gameObject);
+        if (t == null) return;
+        foreach (var mf in t.GetComponentsInChildren<MeshFilter>())
+            if (mf.sharedMesh != null) DestroyImmediate(mf.sharedMesh);
+        DestroyImmediate(t.gameObject);
     }
 
-    void CreateChild(string childName, MeshData d, Material mat, int layer)
+    Transform MakeRoot(string rootName, int layer)
     {
-        GameObject go = new GameObject(childName);
+        var go = new GameObject(rootName);
         go.transform.SetParent(transform, false);
         go.layer = layer;
-        go.isStatic = true;
+        return go.transform;
+    }
+
+    void CreateChild(Transform parent, string childName, MeshData d, Material mat, int layer, PhysicsMaterial pm)
+    {
+        if (d.verts.Count == 0) return;
+        GameObject go = new GameObject(childName);
+        go.transform.SetParent(parent, false);
+        go.layer = layer;
 
         List<Vector3> local = new List<Vector3>(d.verts.Count);
         for (int i = 0; i < d.verts.Count; i++) local.Add(transform.InverseTransformPoint(d.verts[i]));
@@ -167,7 +188,9 @@ public class TrackMeshBuilder : MonoBehaviour
         go.AddComponent<MeshFilter>().sharedMesh = mesh;
         MeshRenderer mr = go.AddComponent<MeshRenderer>();
         if (mat != null) mr.sharedMaterial = mat;
-        go.AddComponent<MeshCollider>().sharedMesh = mesh;
+        MeshCollider mc = go.AddComponent<MeshCollider>();
+        mc.sharedMesh = mesh;
+        if (pm != null) mc.sharedMaterial = pm;
     }
 
     void OnDrawGizmos()
