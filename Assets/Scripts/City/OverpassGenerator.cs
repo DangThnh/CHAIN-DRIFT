@@ -1,7 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Sinh cầu vượt cắt ngang track. Chuột phải vào tiêu đề component: "Generate Overpass", "Clear Overpass", "Đo module".
+// Sinh cầu vượt cắt ngang track (v2): MỖI ĐẦU NHỊP đều có một trụ.
+// Chuột phải vào tiêu đề component: "Generate Overpass", "Clear Overpass", "Đo module".
 // Tuyến cầu: object 'Paths Parent' có các con là từng tuyến; mỗi tuyến có các Empty con làm waypoint (độ cao bị bỏ qua).
 public class OverpassGenerator : MonoBehaviour
 {
@@ -19,6 +20,10 @@ public class OverpassGenerator : MonoBehaviour
     public float cityMargin = 6f;         // hành lang cấm nhà mỗi bên so với mép sàn
     public float fallbackGroundY = 0f;
     public float spanOverlap = 0f;
+
+    [Header("Nhịp cầu")]
+    public float maxSpanStretch = 1.8f;   // nhịp vắt qua track được kéo dài tối đa bấy nhiêu lần chiều dài module
+    public float minSpanScale = 0.6f;     // nhịp ngắn nhất so với chiều dài module
 
     [Header("Tối ưu")]
     public bool stripColliders = true;
@@ -88,6 +93,41 @@ public class OverpassGenerator : MonoBehaviour
         }
     }
 
+    // CityGenerator gọi: các điểm cầu vượt đi qua gần track nhất (và hướng cầu tại đó)
+    public void CollectCrossings(List<Vector3> points, List<Vector3> dirs)
+    {
+        if (pathsParent == null || !LoadTrack()) return;
+        float thr = wallOuter + 2f;
+        for (int pi = 0; pi < pathsParent.childCount; pi++)
+        {
+            List<Vector3> poly = Polyline(pathsParent.GetChild(pi));
+            bool inside = false;
+            float bestD = float.MaxValue;
+            int bestI = -1;
+            for (int i = 0; i <= poly.Count; i++)
+            {
+                float dist = float.MaxValue, y;
+                if (i < poly.Count) Nearest(poly[i], out dist, out y);
+                bool inn = i < poly.Count && dist < thr;
+                if (inn)
+                {
+                    inside = true;
+                    if (dist < bestD) { bestD = dist; bestI = i; }
+                }
+                else if (inside)
+                {
+                    Vector3 dir = poly[Mathf.Min(bestI + 1, poly.Count - 1)] - poly[Mathf.Max(bestI - 1, 0)];
+                    dir.y = 0f;
+                    points.Add(poly[bestI]);
+                    dirs.Add(dir.sqrMagnitude > 1e-6f ? dir.normalized : Vector3.forward);
+                    inside = false;
+                    bestD = float.MaxValue;
+                    bestI = -1;
+                }
+            }
+        }
+    }
+
     [ContextMenu("Đo module")]
     public void MeasureModules()
     {
@@ -126,6 +166,7 @@ public class OverpassGenerator : MonoBehaviour
         root.SetParent(transform, false);
         Quaternion fix = CityUtil.AxisFix(spanLengthAxis);
         bool lenZ = spanLengthAxis == LocalAxis.PlusZ || spanLengthAxis == LocalAxis.MinusZ;
+        float corridor = wallOuter + pierMargin;
         int nSpan = 0, nPier = 0, warns = 0;
 
         for (int pi = 0; pi < pathsParent.childCount; pi++)
@@ -143,19 +184,20 @@ public class OverpassGenerator : MonoBehaviour
             float tot = cum[cum.Length - 1];
             if (tot < L * 0.5f) { Debug.LogWarning("[Overpass] " + path.name + ": tuyến ngắn hơn nửa nhịp cầu."); continue; }
 
-            float step = Mathf.Max(1f, L - spanOverlap);
-            var nodes = new List<Vector3>();
-            for (float d = 0f; d <= tot + 0.01f; d += step) nodes.Add(PointAt(poly, cum, d));
-            if (tot - (nodes.Count - 1) * step > L * 0.25f) nodes.Add(poly[poly.Count - 1]);
-            int nn = nodes.Count;
+            List<Vector2> forb = ForbiddenIntervals(poly, cum, tot, corridor);
+            List<float> ds = PlaceNodes(path.name, tot, L, forb, ref warns);
+            int nn = ds.Count;
             if (nn < 2) continue;
 
+            var nodes = new List<Vector3>(nn);
             float[] y = new float[nn];
             for (int k = 0; k < nn; k++)
             {
+                Vector3 p = PointAt(poly, cum, ds[k]);
                 float dist, gy;
-                Nearest(nodes[k], out dist, out gy);
+                Nearest(p, out dist, out gy);
                 y[k] = (dist < groundSearch ? gy : fallbackGroundY) + deckHeight;
+                nodes.Add(p);
             }
             for (int pass = 0; pass < 3; pass++)
                 for (int k = 1; k < nn - 1; k++) y[k] = (y[k - 1] + y[k] + y[k + 1]) / 3f;
@@ -174,20 +216,22 @@ public class OverpassGenerator : MonoBehaviour
                 CityUtil.Spawn(spanPrefab, root, pos, rot, Vector3.Scale(spanPrefab.transform.localScale, scaleMul), stripColliders, batchingStatic);
                 nSpan++;
 
-                float dist, ty;
-                Nearest(mid, out dist, out ty);
-                if (dist < wallOuter + 1f)
+                float minClr = float.MaxValue;
+                for (int q = 0; q <= 6; q++)
                 {
-                    float clr = (mid.y - sm.size.y) - ty;
-                    if (clr < minClearance)
-                    {
-                        warns++;
-                        Debug.LogWarning("[Overpass] " + path.name + ": khoảng sáng chỉ " + clr.ToString("0.0") + " m tại " + mid + ". Tăng Deck Height.");
-                    }
+                    Vector3 pt = Vector3.Lerp(a, b, q / 6f);
+                    float dist, ty;
+                    Nearest(pt, out dist, out ty);
+                    if (dist < wallOuter + 1f) minClr = Mathf.Min(minClr, (pt.y - sm.size.y) - ty);
+                }
+                if (minClr < minClearance)
+                {
+                    warns++;
+                    Debug.LogWarning("[Overpass] " + path.name + ": khoảng sáng chỉ " + minClr.ToString("0.0") + " m tại " + mid + ". Tăng Deck Height.");
                 }
             }
 
-            // trụ cầu
+            // trụ cầu: MỖI đầu nhịp một trụ
             if (pierPrefab != null && pm.valid && pm.size.y > 0.1f)
             {
                 for (int k = 0; k < nn; k++)
@@ -195,7 +239,12 @@ public class OverpassGenerator : MonoBehaviour
                     Vector3 nd = nodes[k];
                     float dist, gy;
                     Nearest(nd, out dist, out gy);
-                    if (dist < wallOuter + pierMargin) continue;               // không đặt trụ trong hành lang track
+                    if (dist < wallOuter + 1f)
+                    {
+                        warns++;
+                        Debug.LogWarning("[Overpass] " + path.name + ": đầu nhịp " + k + " vẫn nằm trong hành lang track, không đặt được trụ.");
+                        continue;
+                    }
                     float ground = dist < groundSearch ? gy : fallbackGroundY;
                     float deckBottom = nd.y - sm.size.y;
                     float need = deckBottom - ground;
@@ -212,7 +261,7 @@ public class OverpassGenerator : MonoBehaviour
                 }
             }
         }
-        Debug.Log("[Overpass] Đã sinh " + nSpan + " nhịp, " + nPier + " trụ, " + warns + " cảnh báo khoảng sáng.");
+        Debug.Log("[Overpass] Đã sinh " + nSpan + " nhịp, " + nPier + " trụ, " + warns + " cảnh báo.");
     }
 
     static Vector3 PointAt(List<Vector3> poly, float[] cum, float d)
@@ -223,5 +272,78 @@ public class OverpassGenerator : MonoBehaviour
         float seg = cum[hi] - cum[lo];
         float u = seg > 1e-5f ? (d - cum[lo]) / seg : 0f;
         return Vector3.Lerp(poly[lo], poly[hi], u);
+    }
+
+    // Các đoạn của tuyến nằm trong hành lang track (không được đặt đầu nhịp hay trụ ở đây)
+    List<Vector2> ForbiddenIntervals(List<Vector3> poly, float[] cum, float tot, float corridor)
+    {
+        var list = new List<Vector2>();
+        bool inside = false;
+        float a = 0f;
+        for (float d = 0f; d <= tot + 0.01f; d += 1f)
+        {
+            Vector3 p = PointAt(poly, cum, d);
+            float dist, y;
+            Nearest(p, out dist, out y);
+            bool inn = dist < corridor;
+            if (inn && !inside) { inside = true; a = d; }
+            else if (!inn && inside) { inside = false; list.Add(new Vector2(a, d)); }
+        }
+        if (inside) list.Add(new Vector2(a, tot));
+        return list;
+    }
+
+    static bool InForb(List<Vector2> forb, float d, out Vector2 iv)
+    {
+        for (int i = 0; i < forb.Count; i++)
+            if (d > forb[i].x + 0.01f && d < forb[i].y - 0.01f) { iv = forb[i]; return true; }
+        iv = default(Vector2);
+        return false;
+    }
+
+    // Đặt các đầu nhịp dọc tuyến sao cho KHÔNG đầu nhịp nào nằm trong hành lang track.
+    // Nhịp vắt qua track được kéo dài (hoặc rút ngắn trước đó) cho vừa khoảng cách.
+    List<float> PlaceNodes(string label, float tot, float L, List<Vector2> forb, ref int warns)
+    {
+        var nodes = new List<float>();
+        float step = Mathf.Max(1f, L - spanOverlap);
+        float maxLen = L * Mathf.Max(1f, maxSpanStretch);
+        float minLen = L * Mathf.Clamp(minSpanScale, 0.2f, 1f);
+
+        float cur = 0f;
+        Vector2 iv;
+        if (InForb(forb, cur, out iv))
+        {
+            warns++;
+            Debug.LogWarning("[Overpass] " + label + ": điểm đầu tuyến nằm trong hành lang track, đã dời ra ngoài.");
+            cur = iv.y;
+        }
+        nodes.Add(cur);
+
+        int guard = 0;
+        while (tot - cur > minLen * 0.5f && guard++ < 20000)
+        {
+            float next = Mathf.Min(cur + step, tot);
+            if (InForb(forb, next, out iv))
+            {
+                float ext = iv.y - cur, shr = iv.x - cur;
+                bool extOk = ext <= maxLen && iv.y <= tot + 0.01f;
+                bool shrOk = shr >= minLen;
+                if (extOk && (!shrOk || Mathf.Abs(ext - L) <= Mathf.Abs(shr - L))) next = iv.y;
+                else if (shrOk) next = iv.x;
+                else
+                {
+                    next = Mathf.Min(iv.y, tot);
+                    warns++;
+                    Debug.LogWarning("[Overpass] " + label + ": hành lang track dài " + (iv.y - iv.x).ToString("0") + " m, nhịp vượt qua bị kéo "
+                                     + ((next - cur) / L).ToString("0.0") + " lần chiều dài module (quá mức). Hãy cho tuyến cắt track vuông góc hơn.");
+                }
+            }
+            if (next - cur < 0.5f) break;
+            nodes.Add(next);
+            cur = next;
+            if (next >= tot - 0.01f) break;
+        }
+        return nodes;
     }
 }

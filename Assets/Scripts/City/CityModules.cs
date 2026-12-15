@@ -99,7 +99,7 @@ public static class CityUtil
         ModuleMetrics m = new ModuleMetrics();
         if (prefab == null) return m;
         GameObject inst = Object.Instantiate(prefab);
-        inst.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        inst.transform.SetPositionAndRotation(Vector3.zero, prefab.transform.rotation);
         Vector3 mn = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
         Vector3 mx = new Vector3(float.MinValue, float.MinValue, float.MinValue);
         bool any = false;
@@ -153,7 +153,7 @@ public static class CityUtil
     {
         GameObject go = Object.Instantiate(prefab, parent);
         go.name = prefab.name;
-        go.transform.SetPositionAndRotation(pos, rot);
+        go.transform.SetPositionAndRotation(pos, rot * prefab.transform.rotation);
         go.transform.localScale = scale;
         if (stripColliders)
             foreach (Collider c in go.GetComponentsInChildren<Collider>(true)) Object.DestroyImmediate(c);
