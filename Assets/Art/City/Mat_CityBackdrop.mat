@@ -35,6 +35,7 @@ Material:
     - _DitherStrength: 1
     - _LitAmount: 0
     - _Steps: 3
+    - _UseVertexColor: 1
     m_Colors:
     - _BaseColor: {r: 0.66, g: 0.72, b: 0.82, a: 1}
     - _ShadeColor: {r: 0.72, g: 0.8, b: 0.94, a: 1}

@@ -19,6 +19,7 @@ public class OverpassGenerator : MonoBehaviour
     public float pierMargin = 3f;         // không đặt trụ trong khoảng này tính từ tường chắn
     public float cityMargin = 6f;         // hành lang cấm nhà mỗi bên so với mép sàn
     public float fallbackGroundY = 0f;
+    public float groundDrop = 0f;         // đặt BẰNG City Drop của CityGenerator: nền thành phố thấp hơn mặt đường chạy bấy nhiêu
     public float spanOverlap = 0f;
 
     [Header("Nhịp cầu")]
@@ -245,7 +246,7 @@ public class OverpassGenerator : MonoBehaviour
                         Debug.LogWarning("[Overpass] " + path.name + ": đầu nhịp " + k + " vẫn nằm trong hành lang track, không đặt được trụ.");
                         continue;
                     }
-                    float ground = dist < groundSearch ? gy : fallbackGroundY;
+                    float ground = (dist < groundSearch ? gy : fallbackGroundY) - groundDrop;
                     float deckBottom = nd.y - sm.size.y;
                     float need = deckBottom - ground;
                     if (need < 0.5f) continue;

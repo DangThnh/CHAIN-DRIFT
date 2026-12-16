@@ -1,10 +1,9 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Máy sinh thành phố từ module (v2): nhiều lớp nhà, ngã tư dày, ảnh bìa, vỉa hè theo lớp.
-// Chuột phải vào tiêu đề component: "Generate City", "Clear City", "Đo module".
-// Kết quả nằm trong object con "CityGenerated" (chia đoạn bằng CityChunk). Sinh lại sẽ xóa sạch bản cũ.
-// Hãy sinh cầu vượt (OverpassGenerator) TRƯỚC khi sinh thành phố. Object này nên đặt ở (0,0,0), xoay 0, scale 1.
+// Máy sinh thành phố từ module (v3). Chuột phải vào tiêu đề component: "Generate City", "Clear City", "Đo module".
+// Thứ tự sinh: Build Track, Generate Overpass, Generate City, Generate Chevrons.
+// Object này nên đặt ở (0,0,0), xoay 0, scale 1.
 public class CityGenerator : MonoBehaviour
 {
     [Header("Đầu vào")]
@@ -14,6 +13,10 @@ public class CityGenerator : MonoBehaviour
     public Material sidewalkMaterial;
     public Material backdropMaterial;
     public int seed = 4242;
+
+    [Header("Cao độ")]
+    public float cityDrop = 4.5f;               // nền thành phố thấp hơn mặt đường chạy (m). Đặt Ground Drop của OverpassGenerator bằng giá trị này
+    public bool buildSkirt = true;              // tường bê tông chắn từ mép đường xuống nền
 
     [Header("Vùng thành phố (phần trăm chiều dài track)")]
     public CityZone[] zones = { new CityZone() };
@@ -27,24 +30,29 @@ public class CityGenerator : MonoBehaviour
 
     [Header("Lớp nhà dọc đường chính")]
     public int mainLayers = 2;
-    public float setbackMin = 8f;                 // từ mép ngoài tường chắn tới mặt tiền lớp đầu
+    public float setbackMin = 8f;
     public float setbackMax = 12f;
-    public Vector2 layerGap = new Vector2(7f, 11f);   // ngõ giữa hai lớp (nên >= 2 x sidewalkWidth + 1)
-    public int backLayerStackBonus = 1;           // mỗi lớp sau cao hơn lớp trước chừng này module
+    public Vector2 layerGap = new Vector2(7f, 11f);
+    public int backLayerStackBonus = 1;
 
     [Header("Phố ngang và block")]
     public Vector2 crossStreetWidth = new Vector2(12f, 22f);
     public Vector2 rowLength = new Vector2(50f, 110f);
-    [Range(0f, 1f)] public float standaloneChance = 0.15f;
+    [Range(0f, 1f)] public float standaloneChance = 0.1f;
     [Range(0f, 1f)] public float contactChance = 0.8f;
     public Vector2 looseGap = new Vector2(1.5f, 3.5f);
     [Range(0f, 1f)] public float themeChance = 0.7f;
+    public bool deepLayersCrossStreets = true;  // lớp sau liền mạch qua phố ngang thường (so le), chỉ ngắt ở ngã tư dày
 
-    [Header("Ngã tư và cầu vượt: nhà dày")]
-    public int crossLayers = 5;                   // tổng số lớp tính từ đường chính (gồm cả mainLayers)
+    [Header("Ngã tư dày")]
+    public int crossLayers = 5;
     [Range(0f, 1f)] public float thickCrossChance = 0.3f;
-    public bool thickAtOverpass = true;
     public float armSidewalk = 2.5f;
+    public bool overpassCrossArms = false;      // nhà dày vuông góc track tại chỗ cầu vượt (thay bằng nhà dọc theo cầu)
+
+    [Header("Nhà dọc theo cầu vượt")]
+    public int overpassFlankHouses = 3;         // số nhà mỗi phía sàn cầu, mỗi hướng (0 = tắt)
+    public float flankGap = 2.5f;               // khe giữa mép sàn cầu và nhà
 
     [Header("Khoảng trống")]
     public float trackClearance = 1.5f;
@@ -70,13 +78,21 @@ public class CityGenerator : MonoBehaviour
     [Range(0f, 1f)] public float roofChance = 0.7f;
     public float roofFit = 1f;
 
-    [Header("Ảnh bìa (backdrop)")]
+    [Header("Ảnh bìa (backdrop) nhiều lớp song song với đường")]
     public bool buildBackdrop = true;
-    public float backdropGap = 6f;                // từ lưng lớp nhà cuối tới ảnh bìa
-    public float backdropHeight = 55f;
-    public float backdropTile = 60f;              // chiều dài (m) mỗi lần lặp ảnh
+    public int backdropLayers = 4;
+    public float backdropGap = 6f;              // từ lưng lớp nhà cuối tới lớp bìa đầu
+    public float backdropLayerSpacing = 10f;
+    public float backdropHeight = 45f;          // cao của lớp gần nhất
+    public float backdropHeightStep = 12f;      // mỗi lớp xa hơn cao thêm
+    [Range(0f, 0.5f)] public float backdropHeightJitter = 0.15f;
+    public Vector2 backdropSegment = new Vector2(40f, 120f);
+    public Vector2 backdropBreak = new Vector2(8f, 28f);
+    public float backdropTile = 60f;
     public float backdropSink = 2f;
     public float backdropStep = 6f;
+    public Color backdropNearTint = new Color(0.72f, 0.78f, 0.88f, 1f);   // cần bật "Dùng màu đỉnh" trên vật liệu bìa
+    public Color backdropFarTint = Color.white;
 
     [Header("Tối ưu")]
     public bool stripColliders = true;
@@ -90,37 +106,30 @@ public class CityGenerator : MonoBehaviour
         public float sc, w, d, tFront, radius, step, height;
         public Vector3 pos, fwd;
         public Box2 box;
-        public bool arm;
+        public bool arm, flank;
     }
 
     class Street { public float s0, s1; public bool thick; }
     class ArmPlan { public int side, zi; public float s, half, zs, ze; }
-
-    class ArmInfo
-    {
-        public int side, zi;
-        public float s, half, u0, uEnd, flankDepth, tb, oCap;
-        public Vector3 P, T, N;
-    }
-
     struct Pad { public int side; public float s0, s1, t0, t1; }
     struct Slab { public Vector3 c, ax, az; public float hx, hz, y; public int chunk; }
+    struct Obs { public int side; public float s0, s1, depth; }
 
     class MeshData
     {
         public List<Vector3> v = new List<Vector3>();
         public List<Vector2> uv = new List<Vector2>();
+        public List<Color> col = new List<Color>();
         public List<int> t = new List<int>();
 
         public void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 outward, float uvs)
         {
-            QuadUV(a, b, c, d,
-                   new Vector2(a.x, a.z) * uvs, new Vector2(b.x, b.z) * uvs,
-                   new Vector2(c.x, c.z) * uvs, new Vector2(d.x, d.z) * uvs, outward);
+            QuadUV(a, b, c, d, new Vector2(a.x, a.z) * uvs, new Vector2(b.x, b.z) * uvs,
+                   new Vector2(c.x, c.z) * uvs, new Vector2(d.x, d.z) * uvs, outward, Color.white);
         }
 
-        public void QuadUV(Vector3 a, Vector3 b, Vector3 c, Vector3 d,
-                           Vector2 ua, Vector2 ub, Vector2 uc, Vector2 ud, Vector3 outward)
+        public void QuadUV(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector2 ua, Vector2 ub, Vector2 uc, Vector2 ud,
+                           Vector3 outward, Color color)
         {
             if (Vector3.Dot(Vector3.Cross(b - a, c - a), outward) < 0f)
             {
@@ -130,16 +139,17 @@ public class CityGenerator : MonoBehaviour
             int i = v.Count;
             v.Add(a); v.Add(b); v.Add(c); v.Add(d);
             uv.Add(ua); uv.Add(ub); uv.Add(uc); uv.Add(ud);
+            col.Add(color); col.Add(color); col.Add(color); col.Add(color);
             t.Add(i); t.Add(i + 1); t.Add(i + 2);
             t.Add(i); t.Add(i + 2); t.Add(i + 3);
         }
     }
 
     List<Vector3> pts;
-    float[] cum, radius;
+    float[] cum, radius, bank;
     Vector3[] tans;
     int[] turn;
-    float total, halfRoad, wallOuter, hwHalf;
+    float total, halfRoad, wallOuter, hwHalf, deckHalf;
     readonly List<Vector3> hwSamples = new List<Vector3>();
     readonly Dictionary<GameObject, ModuleMetrics> metrics = new Dictionary<GameObject, ModuleMetrics>();
     System.Random rnd;
@@ -147,12 +157,12 @@ public class CityGenerator : MonoBehaviour
     List<Pad> pads;
     List<Slab> slabs;
     List<ArmPlan> armPlans;
-    List<ArmInfo> arms;
+    List<Obs> obs;
     float[] zoneBack;
     Transform root;
     Dictionary<int, Transform> chunks;
     long statTris;
-    int statHouse, statSign, statRoof;
+    int statHouse, statSign, statRoof, statFlank;
 
     // ------------------------------------------------------------ chính
     [ContextMenu("Generate City")]
@@ -170,26 +180,28 @@ public class CityGenerator : MonoBehaviour
 
         hwSamples.Clear();
         hwHalf = 0f;
+        deckHalf = 0f;
         var crossPts = new List<Vector3>();
         var crossDirs = new List<Vector3>();
         if (overpass != null)
         {
             overpass.CollectCorridor(hwSamples, out hwHalf);
             overpass.CollectCrossings(crossPts, crossDirs);
+            deckHalf = Mathf.Max(2f, hwHalf - overpass.cityMargin);
         }
 
         placed = new List<Placed>();
         pads = new List<Pad>();
         slabs = new List<Slab>();
         armPlans = new List<ArmPlan>();
-        arms = new List<ArmInfo>();
+        obs = new List<Obs>();
         zoneBack = new float[zones.Length * 2];
         chunks = new Dictionary<int, Transform>();
-        statTris = 0; statHouse = 0; statSign = 0; statRoof = 0;
+        statTris = 0; statHouse = 0; statSign = 0; statRoof = 0; statFlank = 0;
         root = new GameObject("CityGenerated").transform;
         root.SetParent(transform, false);
 
-        // 1) block dọc đường chính
+        // 1) các lớp nhà dọc đường chính
         for (int zi = 0; zi < zones.Length; zi++)
         {
             CityZone z = zones[zi];
@@ -207,27 +219,20 @@ public class CityGenerator : MonoBehaviour
                     armPlans.Add(new ArmPlan { side = side, zi = zi, s = (st.s0 + st.s1) * 0.5f, half = (st.s1 - st.s0) * 0.5f, zs = zs, ze = ze });
                 }
             }
-
             for (int sd = 0; sd < 2; sd++)
             {
                 int side = sd == 0 ? -1 : 1;
                 if (!SideOn(z, side)) continue;
-                float cur = zs;
-                for (int si = 0; si <= streets.Count; si++)
-                {
-                    float b0 = cur;
-                    float b1 = si < streets.Count ? streets[si].s0 : ze;
-                    if (b1 - b0 > 8f && rnd.NextDouble() <= z.density) PlaceBlock(zi, side, b0, b1, zs, ze);
-                    if (si < streets.Count) cur = streets[si].s1;
-                }
+                PlaceSide(zi, side, streets, zs, ze, z);
             }
         }
 
-        // 2) ngã tư từ cầu vượt, rồi nhà ở các ngã tư dày
-        AddOverpassArms(crossPts, crossDirs);
+        // 2) ngã tư dày, 3) nhà dọc theo cầu vượt
+        if (overpassCrossArms) AddOverpassArms(crossPts, crossDirs);
         PlaceArms();
+        PlaceOverpassFlanks(crossPts, crossDirs);
 
-        // 3) dựng nhà, biển, nóc
+        // 4) dựng nhà, biển, nóc
         foreach (Placed p in placed)
         {
             Transform parent = Chunk(Mathf.FloorToInt(p.sc / chunkLength));
@@ -236,13 +241,14 @@ public class CityGenerator : MonoBehaviour
             PlaceRoof(p, parent);
         }
 
-        // 4) vỉa hè, đường nhựa, ảnh bìa
+        // 5) vỉa hè, tường chắn, đường nhựa, ảnh bìa
         var sidewalk = new Dictionary<int, MeshData>();
         var asphalt = new Dictionary<int, MeshData>();
         var backdrop = new Dictionary<int, MeshData>();
         foreach (Pad pd in pads) AddPad(DataFor(sidewalk, Mathf.FloorToInt(0.5f * (pd.s0 + pd.s1) / chunkLength)), pd);
         foreach (Slab sl in slabs) AddSlab(DataFor(sidewalk, sl.chunk), sl);
 
+        float layersExtent = Mathf.Max(1, backdropLayers) * backdropLayerSpacing;
         for (int zi = 0; zi < zones.Length; zi++)
         {
             CityZone z = zones[zi];
@@ -252,26 +258,25 @@ public class CityGenerator : MonoBehaviour
             {
                 int side = sd == 0 ? -1 : 1;
                 if (!SideOn(z, side)) continue;
-                float reach = Mathf.Max(asphaltReach, zoneBack[zi * 2 + sd] + backdropGap + 6f);
-                for (int ai = 0; ai < arms.Count; ai++)
-                    if (arms[ai].side == side && arms[ai].zi == zi) reach = Mathf.Max(reach, arms[ai].uEnd + backdropGap + 6f);
+                float baseReach = Mathf.Max(asphaltReach, zoneBack[zi * 2 + sd] + backdropGap + layersExtent + 6f);
                 for (int c = Mathf.FloorToInt(zs / chunkLength); c <= Mathf.FloorToInt(ze / chunkLength); c++)
                 {
                     float a = Mathf.Max(zs, c * chunkLength), b = Mathf.Min(ze, (c + 1) * chunkLength);
                     if (b - a < 2f) continue;
-                    AddAsphalt(DataFor(asphalt, c), side, a, b, reach);
+                    AddAsphalt(DataFor(asphalt, c), side, a, b, baseReach, layersExtent);
+                    if (buildSkirt) AddSkirt(DataFor(sidewalk, c), side, a, b);
                 }
             }
         }
         if (buildBackdrop) BuildBackdrops(backdrop);
 
-        foreach (var kv in sidewalk) CreateMeshObject(Chunk(kv.Key), "Sidewalk", kv.Value, sidewalkMaterial);
-        foreach (var kv in asphalt) CreateMeshObject(Chunk(kv.Key), "Asphalt", kv.Value, asphaltMaterial);
-        foreach (var kv in backdrop) CreateMeshObject(Chunk(kv.Key), "Backdrop", kv.Value, backdropMaterial);
+        foreach (var kv in sidewalk) CreateMeshObject(Chunk(kv.Key), "Sidewalk", kv.Value, sidewalkMaterial, false);
+        foreach (var kv in asphalt) CreateMeshObject(Chunk(kv.Key), "Asphalt", kv.Value, asphaltMaterial, false);
+        foreach (var kv in backdrop) CreateMeshObject(Chunk(kv.Key), "Backdrop", kv.Value, backdropMaterial, true);
 
-        Debug.Log("[City] Đã sinh " + placed.Count + " công trình (" + statHouse + " module nhà, " + statSign + " biển, " + statRoof
-                  + " nóc), " + pads.Count + " vỉa hè dãy, " + arms.Count + " ngã tư dày, " + chunks.Count + " đoạn, khoảng "
-                  + statTris + " tam giác module. Seed " + seed + ". Hành lang cầu vượt: " + hwSamples.Count + " điểm.");
+        Debug.Log("[City] Đã sinh " + placed.Count + " công trình (" + statFlank + " nhà dọc cầu vượt), " + statHouse + " module nhà, " + statSign
+                  + " biển, " + statRoof + " nóc, " + pads.Count + " vỉa hè, " + chunks.Count + " đoạn, khoảng " + statTris
+                  + " tam giác module. Seed " + seed + ". Hành lang cầu vượt: " + hwSamples.Count + " điểm. City Drop " + cityDrop + " m.");
     }
 
     [ContextMenu("Clear City")]
@@ -314,12 +319,24 @@ public class CityGenerator : MonoBehaviour
 
     static bool SideOn(CityZone z, int side) { return side < 0 ? z.left : z.right; }
 
+    int ZoneAt(float s)
+    {
+        for (int zi = 0; zi < zones.Length; zi++)
+        {
+            float zs = Mathf.Clamp01(zones[zi].start) * total, ze = Mathf.Clamp01(zones[zi].end) * total;
+            if (s >= zs && s <= ze) return zi;
+        }
+        return -1;
+    }
+
     // ------------------------------------------------------------ dữ liệu track
     bool BuildCache()
     {
         pts = track.SamplePath();
         int n = pts.Count;
         if (n < 3) return false;
+        bank = track.ComputeBanks();
+        if (bank.Length != n) bank = new float[n];
         cum = new float[n]; tans = new Vector3[n]; radius = new float[n]; turn = new int[n];
         for (int i = 1; i < n; i++) cum[i] = cum[i - 1] + Vector3.Distance(pts[i - 1], pts[i]);
         total = cum[n - 1];
@@ -379,7 +396,15 @@ public class CityGenerator : MonoBehaviour
         tn = tn.sqrMagnitude < 1e-6f ? Vector3.forward : tn.normalized;
     }
 
-    // Độ sâu tối đa tính từ đường tim ở phía 'side' để không bị gập ở phía trong khúc cua
+    float BankAt(float s)
+    {
+        s = Mathf.Clamp(s, 0f, total);
+        int lo = IndexAt(s), hi = Mathf.Min(lo + 1, pts.Count - 1);
+        float seg = cum[hi] - cum[lo];
+        float u = seg > 1e-5f ? (s - cum[lo]) / seg : 0f;
+        return Mathf.Lerp(bank[lo], bank[hi], u);
+    }
+
     float AllowedDepth(int side, float s0, float s1)
     {
         int i0 = Mathf.Max(0, IndexAt(s0) - 1), i1 = Mathf.Min(pts.Count - 1, IndexAt(s1) + 2);
@@ -438,7 +463,7 @@ public class CityGenerator : MonoBehaviour
         return rnd.Next(smin, smax + 1);
     }
 
-    // ------------------------------------------------------------ quy hoạch
+    // ------------------------------------------------------------ quy hoạch dãy phố
     List<Street> PlanStreets(float zs, float ze)
     {
         var list = new List<Street>();
@@ -456,35 +481,85 @@ public class CityGenerator : MonoBehaviour
         return list;
     }
 
-    void PlaceBlock(int zi, int side, float b0, float b1, float zs, float ze)
+    // Các đoạn giữa các phố ngang. onlyThick: chỉ ngắt ở ngã tư dày
+    static List<Vector2> Ranges(List<Street> streets, float zs, float ze, bool onlyThick)
     {
-        bool standalone = rnd.NextDouble() < standaloneChance;
-        int layers = Mathf.Max(1, mainLayers);
-        float tFront = wallOuter + R(new Vector2(setbackMin, setbackMax));
-        float tBackPrev = 0f;
-
-        for (int layer = 0; layer < layers; layer++)
+        var res = new List<Vector2>();
+        float cur = zs;
+        foreach (Street st in streets)
         {
-            if (layer > 0) tFront = tBackPrev + R(layerGap);
-            HouseModule theme = PickW(houses, WHouse);
-            if (theme == null) return;
-            List<Placed> row = FillRow(side, layer, b0, b1, tFront, theme, standalone, zs, ze);
-            if (row.Count == 0) { if (layer == 0) return; break; }
+            if (onlyThick && !st.thick) continue;
+            if (st.s0 > cur) res.Add(new Vector2(cur, st.s0));
+            cur = st.s1;
+        }
+        if (ze > cur) res.Add(new Vector2(cur, ze));
+        return res;
+    }
 
-            float tBack = 0f;
-            foreach (Placed p in row) tBack = Mathf.Max(tBack, p.tFront + p.d);
-            tBackPrev = tBack;
+    void PlaceSide(int zi, int side, List<Street> streets, float zs, float ze, CityZone z)
+    {
+        var blocks0 = Ranges(streets, zs, ze, false);
+        var deep = Ranges(streets, zs, ze, deepLayersCrossStreets);
+        int layers = Mathf.Max(1, mainLayers);
+        int zIdx = zi * 2 + (side > 0 ? 1 : 0);
 
-            Placed first = row[0], last = row[row.Count - 1];
+        foreach (Vector2 D in deep)
+        {
+            if (D.y - D.x < 8f) continue;
+            float maxBack = 0f;
+            foreach (Vector2 B in blocks0)
+            {
+                if (B.x < D.x - 0.01f || B.y > D.y + 0.01f || B.y - B.x < 8f) continue;
+                if (rnd.NextDouble() > z.density) continue;
+                HouseModule theme = PickW(houses, WHouse);
+                if (theme == null) return;
+                bool standalone = rnd.NextDouble() < standaloneChance;
+                float tFront = wallOuter + R(new Vector2(setbackMin, setbackMax));
+                List<Placed> row = FillRow(side, 0, B.x, B.y, tFront, theme, standalone, zs, ze);
+                if (row.Count == 0) continue;
+                maxBack = Mathf.Max(maxBack, RegisterRow(row, side, 0, tFront, zIdx));
+            }
+            if (layers == 1 || maxBack <= 0f) continue;
+
+            float prev = maxBack;
+            for (int layer = 1; layer < layers; layer++)
+            {
+                HouseModule theme = PickW(houses, WHouse);
+                if (theme == null) break;
+                float tFront = prev + R(layerGap);
+                List<Placed> row = FillRow(side, layer, D.x, D.y, tFront, theme, false, zs, ze);
+                if (row.Count == 0) break;
+                prev = RegisterRow(row, side, layer, tFront, zIdx);
+            }
+        }
+    }
+
+    float RegisterRow(List<Placed> row, int side, int layer, float tFront, int zIdx)
+    {
+        float tBack = 0f;
+        foreach (Placed p in row) tBack = Mathf.Max(tBack, p.tFront + p.d);
+        int a = 0;
+        for (int i = 1; i <= row.Count; i++)
+        {
+            bool cut = i == row.Count;
+            if (!cut)
+            {
+                Placed prev = row[i - 1], cur = row[i];
+                float gap = (cur.sc - cur.w * 0.5f) - (prev.sc + prev.w * 0.5f);
+                float spanLen = (cur.sc + cur.w * 0.5f) - (row[a].sc - row[a].w * 0.5f);
+                cut = gap > 6f || spanLen > 80f;
+            }
+            if (!cut) continue;
+            Placed first = row[a], last = row[i - 1];
             float s0 = Mathf.Max(0f, first.sc - first.w * 0.5f - sidewalkWidth);
             float s1 = Mathf.Min(total, last.sc + last.w * 0.5f + sidewalkWidth);
             float t0 = layer == 0 ? wallOuter + 0.4f : tFront - sidewalkWidth;
             float t1 = Mathf.Min(tBack + sidewalkWidth, AllowedDepth(side, s0, s1));
             if (t1 > t0 + 0.5f) pads.Add(new Pad { side = side, s0 = s0, s1 = s1, t0 = t0, t1 = t1 });
-
-            int zIdx = zi * 2 + (side > 0 ? 1 : 0);
-            zoneBack[zIdx] = Mathf.Max(zoneBack[zIdx], tBack);
+            a = i;
         }
+        zoneBack[zIdx] = Mathf.Max(zoneBack[zIdx], tBack);
+        return tBack;
     }
 
     List<Placed> FillRow(int side, int layer, float b0, float b1, float tFront, HouseModule theme, bool standalone, float zs, float ze)
@@ -492,7 +567,7 @@ public class CityGenerator : MonoBehaviour
         var row = new List<Placed>();
         float cursor = b0 + (layer > 0 ? R(new Vector2(0f, 4f)) : 0f);
         int fails = 0, guard = 0;
-        while (cursor < b1 && guard++ < 300)
+        while (cursor < b1 && guard++ < 400)
         {
             if (standalone && row.Count >= 1) break;
             HouseModule def = rnd.NextDouble() < themeChance ? theme : PickW(houses, WHouse);
@@ -505,6 +580,7 @@ public class CityGenerator : MonoBehaviour
             {
                 fails++;
                 if (fails > 6 || row.Count > 0) break;
+                cursor += 5f;
                 continue;
             }
             float sc = cursor + w * 0.5f;
@@ -513,7 +589,7 @@ public class CityGenerator : MonoBehaviour
             if (!Fits(p))
             {
                 fails++;
-                if (row.Count > 0 || fails > 6) break;
+                if (fails > 6) break;
                 cursor += 5f;
                 continue;
             }
@@ -536,7 +612,7 @@ public class CityGenerator : MonoBehaviour
         p.height = (stack - 1) * p.step + m.size.y;
         p.fwd = -N;
         p.pos = P + N * (tFront + d * 0.5f);
-        p.pos.y = P.y + curbHeight;
+        p.pos.y = P.y - cityDrop + curbHeight;
         p.radius = 0.5f * Mathf.Sqrt(w * w + d * d);
         p.box = new Box2(new Vector2(p.pos.x, p.pos.z), new Vector2(T.x, T.z).normalized, new Vector2(N.x, N.z).normalized, w * 0.5f, d * 0.5f);
         return p;
@@ -581,7 +657,7 @@ public class CityGenerator : MonoBehaviour
 
         if (hwSamples.Count > 0)
         {
-            float hc = hwHalf + highwayMargin;
+            float hc = p.flank ? (deckHalf + flankGap * 0.5f) : (hwHalf + highwayMargin);
             float rh = p.radius + hc;
             for (int i = 0; i < hwSamples.Count; i++)
             {
@@ -605,7 +681,36 @@ public class CityGenerator : MonoBehaviour
         return false;
     }
 
-    // ------------------------------------------------------------ ngã tư và cầu vượt dày
+    // Ghi nhận phần sâu nhất (tính từ track) mà ngôi nhà này chiếm, để ảnh bìa và đường nhựa lùi ra xa hơn ở đó
+    void AddObs(Placed p, int side)
+    {
+        int idx = NearestIndex(new Vector3(p.box.c.x, 0f, p.box.c.y));
+        float s = cum[idx];
+        Vector3 P, T;
+        Frame(s, out P, out T);
+        Vector3 N = Vector3.Cross(Vector3.up, T) * side;
+        float depth = 0f;
+        for (int k = 0; k < 4; k++)
+        {
+            float sx = (k & 1) == 0 ? -1f : 1f, sy = (k & 2) == 0 ? -1f : 1f;
+            Vector2 c = p.box.c + p.box.ax * (sx * p.box.hx) + p.box.ay * (sy * p.box.hy);
+            depth = Mathf.Max(depth, (c.x - P.x) * N.x + (c.y - P.z) * N.z);
+        }
+        obs.Add(new Obs { side = side, s0 = s - p.radius - 8f, s1 = s + p.radius + 8f, depth = depth });
+    }
+
+    float ObsDepth(int side, float s)
+    {
+        float d = 0f;
+        for (int i = 0; i < obs.Count; i++)
+        {
+            Obs o = obs[i];
+            if (o.side == side && s >= o.s0 && s <= o.s1) d = Mathf.Max(d, o.depth);
+        }
+        return d;
+    }
+
+    // ------------------------------------------------------------ ngã tư dày
     bool HasArmNear(int side, float s, float dist)
     {
         for (int i = 0; i < armPlans.Count; i++)
@@ -615,7 +720,6 @@ public class CityGenerator : MonoBehaviour
 
     void AddOverpassArms(List<Vector3> cp, List<Vector3> cd)
     {
-        if (!thickAtOverpass) return;
         for (int i = 0; i < cp.Count; i++)
         {
             int idx = NearestIndex(cp[i]);
@@ -654,7 +758,6 @@ public class CityGenerator : MonoBehaviour
             Frame(ap.s, out P, out T);
             Vector3 N = Vector3.Cross(Vector3.up, T) * ap.side;
 
-            // Hàng nhà ngang bắt đầu ngay sau lưng lớp nhà cuối của dãy chính
             float u0 = 0f;
             bool any = false;
             for (int i = 0; i < placed.Count; i++)
@@ -675,7 +778,7 @@ public class CityGenerator : MonoBehaviour
 
             for (int fi = 0; fi < 2; fi++)
             {
-                int flank = fi == 0 ? -1 : 1;
+                int flankSign = fi == 0 ? -1 : 1;
                 HouseModule theme = PickW(houses, WHouse);
                 if (theme == null) break;
                 float u = u0;
@@ -689,13 +792,14 @@ public class CityGenerator : MonoBehaviour
                     Footprint(def, m, out w, out d);
                     if (u + w > limit) break;
 
-                    Vector3 c = P + N * (u + w * 0.5f) + T * (flank * (ap.half + armSidewalk + d * 0.5f));
-                    c.y = P.y + curbHeight;
+                    Vector3 c = P + N * (u + w * 0.5f) + T * (flankSign * (ap.half + armSidewalk + d * 0.5f));
+                    c.y = P.y - cityDrop + curbHeight;
                     int layer = Mathf.Max(1, mainLayers) + made;
                     float hf = Mathf.Clamp01(heightByZone.Evaluate(Mathf.InverseLerp(ap.zs, ap.ze, ap.s)));
-                    Placed p = MakeArmPlaced(def, m, ap, w, d, StackFor(def, layer, hf), c, -T * flank, N, T, layer);
+                    Placed p = MakeArmPlaced(def, m, ap, w, d, StackFor(def, layer, hf), c, -T * flankSign, N, T, layer);
                     if (!Fits(p)) { fails++; u += 4f; continue; }
                     placed.Add(p);
+                    AddObs(p, ap.side);
                     made++;
                     flankCount[fi]++;
                     flankDepth[fi] = Mathf.Max(flankDepth[fi], d);
@@ -705,29 +809,97 @@ public class CityGenerator : MonoBehaviour
             }
             if (flankCount[0] + flankCount[1] == 0) continue;
 
-            ArmInfo a = new ArmInfo();
-            a.side = ap.side; a.zi = ap.zi; a.s = ap.s; a.half = ap.half; a.u0 = u0;
-            a.uEnd = Mathf.Max(flankEnd[0], flankEnd[1]);
-            a.flankDepth = Mathf.Max(flankDepth[0], flankDepth[1]);
-            a.P = P; a.T = T; a.N = N;
-            float back = zoneBack[ap.zi * 2 + (ap.side > 0 ? 1 : 0)];
-            a.tb = back > 0f ? back + backdropGap : 0f;
-            a.oCap = ap.half + armSidewalk * 2f + a.flankDepth + backdropGap;
-            arms.Add(a);
-
             for (int fi = 0; fi < 2; fi++)
             {
                 if (flankCount[fi] == 0) continue;
-                int flank = fi == 0 ? -1 : 1;
+                int flankSign = fi == 0 ? -1 : 1;
                 float oIn = ap.half, oOut = ap.half + armSidewalk * 2f + flankDepth[fi];
                 Slab sl = new Slab();
-                sl.c = P + N * ((u0 + flankEnd[fi]) * 0.5f) + T * (flank * (oIn + oOut) * 0.5f);
+                sl.c = P + N * ((u0 + flankEnd[fi]) * 0.5f) + T * (flankSign * (oIn + oOut) * 0.5f);
                 sl.ax = N; sl.az = T;
                 sl.hx = (flankEnd[fi] - u0) * 0.5f + 0.5f;
                 sl.hz = (oOut - oIn) * 0.5f;
-                sl.y = P.y;
+                sl.y = P.y - cityDrop;
                 sl.chunk = Mathf.FloorToInt(ap.s / chunkLength);
                 slabs.Add(sl);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ nhà dọc theo cầu vượt
+    void PlaceOverpassFlanks(List<Vector3> cp, List<Vector3> cd)
+    {
+        if (overpassFlankHouses <= 0 || overpass == null) return;
+        for (int i = 0; i < cp.Count; i++)
+        {
+            int idx = NearestIndex(cp[i]);
+            float s = cum[idx];
+            int zi = ZoneAt(s);
+            if (zi < 0) continue;
+            CityZone z = zones[zi];
+            float zs = Mathf.Clamp01(z.start) * total, ze = Mathf.Clamp01(z.end) * total;
+            Vector3 P, T;
+            Frame(s, out P, out T);
+            Vector3 right = Vector3.Cross(Vector3.up, T);
+            Vector3 dir = cd[i];
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 1e-6f) continue;
+            dir.Normalize();
+
+            for (int ds = -1; ds <= 1; ds += 2)
+            {
+                Vector3 md = dir * ds;
+                float lat = Vector3.Dot(md, right);
+                int side = lat >= 0f ? 1 : -1;
+                if (!SideOn(z, side)) continue;
+                float t0 = (wallOuter + trackClearance + 1f) / Mathf.Max(0.3f, Mathf.Abs(lat));
+
+                for (int fl = -1; fl <= 1; fl += 2)
+                {
+                    Vector3 e = Vector3.Cross(Vector3.up, md) * fl;      // hướng ra khỏi sàn cầu
+                    HouseModule theme = PickW(houses, WHouse);
+                    if (theme == null) return;
+                    float t = t0;
+                    int made = 0, fails = 0;
+                    float rowStart = -1f, rowEnd = 0f, rowDepth = 0f;
+                    while (made < overpassFlankHouses && fails < 10)
+                    {
+                        HouseModule def = rnd.NextDouble() < themeChance ? theme : PickW(houses, WHouse);
+                        if (def == null) break;
+                        ModuleMetrics m = Metrics(def.prefab);
+                        float w, d;
+                        Footprint(def, m, out w, out d);
+
+                        Vector3 c = cp[i] + md * (t + w * 0.5f) + e * (deckHalf + flankGap + d * 0.5f);
+                        c.y = P.y - cityDrop + curbHeight;
+                        float hf = Mathf.Clamp01(heightByZone.Evaluate(Mathf.InverseLerp(zs, ze, s)));
+                        ArmPlan ap = new ArmPlan { side = side, zi = zi, s = s, half = 0f, zs = zs, ze = ze };
+                        Placed p = MakeArmPlaced(def, m, ap, w, d, StackFor(def, Mathf.Max(1, mainLayers), hf), c, -e, md, e, Mathf.Max(1, mainLayers));
+                        p.flank = true;
+                        if (!Fits(p)) { fails++; t += 4f; continue; }
+                        placed.Add(p);
+                        AddObs(p, side);
+                        made++;
+                        statFlank++;
+                        if (rowStart < 0f) rowStart = t;
+                        rowEnd = t + w;
+                        rowDepth = Mathf.Max(rowDepth, d);
+                        t += w + (rnd.NextDouble() < contactChance ? 0f : R(looseGap));
+                    }
+                    if (made > 0)
+                    {
+                        float oIn = deckHalf + flankGap * 0.5f;
+                        float oOut = deckHalf + flankGap + rowDepth + armSidewalk;
+                        Slab sl = new Slab();
+                        sl.ax = md; sl.az = e;
+                        sl.c = cp[i] + md * ((rowStart + rowEnd) * 0.5f) + e * ((oIn + oOut) * 0.5f);
+                        sl.hx = (rowEnd - rowStart) * 0.5f + 1f;
+                        sl.hz = (oOut - oIn) * 0.5f;
+                        sl.y = P.y - cityDrop;
+                        sl.chunk = Mathf.FloorToInt(s / chunkLength);
+                        slabs.Add(sl);
+                    }
+                }
             }
         }
     }
@@ -778,7 +950,7 @@ public class CityGenerator : MonoBehaviour
 
             if (rnd.NextDouble() > signChance) continue;
             Vector3 mid = baseCenter + outw * plane;
-            if (BlockedAt(p, mid + outw * signMinGap)) continue;     // mặt tiếp xúc hoặc bị chắn
+            if (BlockedAt(p, mid + outw * signMinGap)) continue;
 
             SignModule sg = PickW(signs, WSign);
             if (sg == null) return;
@@ -823,7 +995,7 @@ public class CityGenerator : MonoBehaviour
         }
     }
 
-    // ------------------------------------------------------------ vỉa hè, đường nhựa
+    // ------------------------------------------------------------ vỉa hè, tường chắn, đường nhựa
     MeshData DataFor(Dictionary<int, MeshData> d, int ci)
     {
         MeshData m;
@@ -841,10 +1013,11 @@ public class CityGenerator : MonoBehaviour
             Frame(Mathf.Lerp(pd.s0, pd.s1, k / (float)steps), out P, out T);
             Vector3 Rr = Vector3.Cross(Vector3.up, T) * pd.side;
             Vector3 a = P + Rr * pd.t0, b = P + Rr * pd.t1;
-            ta[k] = new Vector3(a.x, P.y + curbHeight, a.z);
-            tb[k] = new Vector3(b.x, P.y + curbHeight, b.z);
-            ga[k] = new Vector3(a.x, P.y - 0.05f, a.z);
-            gb[k] = new Vector3(b.x, P.y - 0.05f, b.z);
+            float gy = P.y - cityDrop;
+            ta[k] = new Vector3(a.x, gy + curbHeight, a.z);
+            tb[k] = new Vector3(b.x, gy + curbHeight, b.z);
+            ga[k] = new Vector3(a.x, gy - 0.05f, a.z);
+            gb[k] = new Vector3(b.x, gy - 0.05f, b.z);
         }
         for (int k = 0; k < steps; k++)
         {
@@ -874,7 +1047,36 @@ public class CityGenerator : MonoBehaviour
         m.Quad(b3, b0, t0, t3, -s.ax, uvScale);
     }
 
-    void AddAsphalt(MeshData m, int side, float a, float b, float reach)
+    // Tường bê tông chắn dọc mép ngoài tường chắn đường đua, từ đáy tường xuống nền thành phố
+    void AddSkirt(MeshData m, int side, float a, float b)
+    {
+        int steps = Mathf.Max(1, Mathf.CeilToInt((b - a) / padStep));
+        Vector3 prevTop = Vector3.zero, prevBot = Vector3.zero;
+        float prevU = 0f;
+        bool has = false;
+        for (int k = 0; k <= steps; k++)
+        {
+            float s = Mathf.Lerp(a, b, k / (float)steps);
+            Vector3 P, T;
+            Frame(s, out P, out T);
+            Vector3 Rr = Vector3.Cross(Vector3.up, T) * side;
+            float lat = side * wallOuter;
+            float edgeY = P.y + Mathf.Sin(BankAt(s) * Mathf.Deg2Rad) * lat - 0.3f;
+            float botY = P.y - cityDrop - 0.2f;
+            Vector3 top = P + Rr * wallOuter;
+            top.y = edgeY;
+            Vector3 bot = top;
+            bot.y = botY;
+            float u = s * uvScale;
+            if (has && top.y - bot.y > 0.05f && prevTop.y - prevBot.y > 0.05f)
+                m.QuadUV(prevBot, bot, top, prevTop,
+                         new Vector2(prevU, prevBot.y * uvScale), new Vector2(u, bot.y * uvScale),
+                         new Vector2(u, top.y * uvScale), new Vector2(prevU, prevTop.y * uvScale), Rr, Color.white);
+            prevTop = top; prevBot = bot; prevU = u; has = true;
+        }
+    }
+
+    void AddAsphalt(MeshData m, int side, float a, float b, float baseReach, float layersExtent)
     {
         int steps = Mathf.Max(1, Mathf.CeilToInt((b - a) / padStep));
         Vector3 prevN = Vector3.zero, prevF = Vector3.zero;
@@ -886,18 +1088,24 @@ public class CityGenerator : MonoBehaviour
             Frame(s, out P, out T);
             Vector3 Rr = Vector3.Cross(Vector3.up, T) * side;
             int idx = IndexAt(s);
+            float reach = baseReach;
+            float od = ObsDepth(side, s);
+            if (od > 0f) reach = Mathf.Max(reach, od + backdropGap + layersExtent + 6f);
             float lim = turn[idx] == side ? Mathf.Max(wallOuter + 0.5f, radius[idx] - curveMargin) : float.MaxValue;
             float t1 = Mathf.Max(wallOuter + 0.5f, Mathf.Min(reach, lim));
             Vector3 n = P + Rr * wallOuter, f = P + Rr * t1;
-            n.y = P.y - 0.03f; f.y = P.y - 0.03f;
+            float gy = P.y - cityDrop - 0.03f;
+            n.y = gy; f.y = gy;
             if (has) m.Quad(prevN, n, f, prevF, Vector3.up, uvScale);
             prevN = n; prevF = f; has = true;
         }
     }
 
-    // ------------------------------------------------------------ ảnh bìa
+    // ------------------------------------------------------------ ảnh bìa nhiều lớp
     void BuildBackdrops(Dictionary<int, MeshData> bd)
     {
+        int layers = Mathf.Max(1, backdropLayers);
+        var rr = new System.Random(seed * 7919 + 13);
         for (int zi = 0; zi < zones.Length; zi++)
         {
             CityZone z = zones[zi];
@@ -909,106 +1117,107 @@ public class CityGenerator : MonoBehaviour
                 if (!SideOn(z, side)) continue;
                 float back = zoneBack[zi * 2 + sd];
                 if (back <= 0f) continue;
-                float tb = back + backdropGap;
-                var poly = new List<Vector3>();
-                int polyChunk = -1;
-                float step = Mathf.Max(2f, backdropStep);
 
-                for (float s = zs; s <= ze + 0.01f; s += step)
+                for (int L = 0; L < layers; L++)
                 {
-                    bool ok = true;
-                    int idx = IndexAt(s);
-                    if (turn[idx] == side && tb > radius[idx] - curveMargin) ok = false;
-                    if (ok)
-                        for (int ai = 0; ai < arms.Count; ai++)
-                        {
-                            ArmInfo a = arms[ai];
-                            if (a.side == side && s > a.s - a.oCap && s < a.s + a.oCap) { ok = false; break; }
-                        }
-                    if (!ok)
+                    float extra = L * backdropLayerSpacing;
+                    float baseTb = back + backdropGap + extra;
+                    float hBase = backdropHeight + L * backdropHeightStep;
+                    Color tint = Color.Lerp(backdropNearTint, backdropFarTint, layers > 1 ? L / (float)(layers - 1) : 0f);
+                    float uOff = (float)rr.NextDouble();
+                    float s = zs + (float)rr.NextDouble() * backdropBreak.y * (L % 2 == 0 ? 0.3f : 1.2f);
+                    int guard = 0;
+                    while (s < ze && guard++ < 5000)
                     {
-                        FlushRibbon(bd, poly, polyChunk, side);
-                        poly.Clear();
-                        continue;
+                        float segLen = backdropSegment.x + (float)rr.NextDouble() * (backdropSegment.y - backdropSegment.x);
+                        float brk = backdropBreak.x + (float)rr.NextDouble() * (backdropBreak.y - backdropBreak.x);
+                        float segEnd = Mathf.Min(ze, s + segLen);
+                        float h = hBase * (1f + backdropHeightJitter * ((float)rr.NextDouble() * 2f - 1f));
+                        BackdropSegment(bd, side, s, segEnd, baseTb, extra, h, tint, uOff + (float)rr.NextDouble());
+                        s = segEnd + brk;
                     }
-                    Vector3 P, T;
-                    Frame(s, out P, out T);
-                    Vector3 pt = P + Vector3.Cross(Vector3.up, T) * (side * tb);
-                    pt.y = P.y;
-                    int ci = Mathf.FloorToInt(s / chunkLength);
-                    if (poly.Count > 0 && ci != polyChunk)
-                    {
-                        poly.Add(pt);
-                        FlushRibbon(bd, poly, polyChunk, side);
-                        poly.Clear();
-                    }
-                    poly.Add(pt);
-                    polyChunk = ci;
                 }
-                FlushRibbon(bd, poly, polyChunk, side);
             }
-        }
-
-        // Ảnh bìa bọc quanh hàng nhà ngang ở ngã tư dày: hai bên lưng hàng nhà và cuối phố
-        for (int ai = 0; ai < arms.Count; ai++)
-        {
-            ArmInfo a = arms[ai];
-            MeshData m = DataFor(bd, Mathf.FloorToInt(a.s / chunkLength));
-            float uStart = (a.tb > 0f ? a.tb : a.u0) - 3f;
-            float uEndCap = a.uEnd + backdropGap;
-            if (uEndCap <= uStart + 4f) continue;
-            for (int f = -1; f <= 1; f += 2)
-            {
-                var line = new List<Vector3> { ArmPoint(a, uStart, f * a.oCap), ArmPoint(a, uEndCap, f * a.oCap) };
-                AddRibbon(m, line, 0, -a.T * f);
-            }
-            var cap = new List<Vector3> { ArmPoint(a, uEndCap, -a.oCap), ArmPoint(a, uEndCap, a.oCap) };
-            AddRibbon(m, cap, 0, -a.N);
         }
     }
 
-    static Vector3 ArmPoint(ArmInfo a, float u, float o) { return a.P + a.N * u + a.T * o; }
+    void BackdropSegment(Dictionary<int, MeshData> bd, int side, float s0, float s1, float baseTb, float extra,
+                         float height, Color tint, float uOff)
+    {
+        var poly = new List<Vector3>();
+        int polyChunk = -1;
+        float lastTb = -1f;
+        float step = Mathf.Max(2f, backdropStep);
+        for (float s = s0; s <= s1 + 0.01f; s += step)
+        {
+            float tb = baseTb;
+            float od = ObsDepth(side, s);
+            if (od > 0f) tb = Mathf.Max(tb, od + backdropGap + extra);
+            int idx = IndexAt(s);
+            bool ok = !(turn[idx] == side && tb > radius[idx] - curveMargin);
+            if (!ok || (lastTb >= 0f && Mathf.Abs(tb - lastTb) > 0.75f))
+            {
+                FlushRibbon(bd, poly, polyChunk, side, height, tint, uOff);
+                poly.Clear();
+                lastTb = -1f;
+                if (!ok) continue;
+            }
+            Vector3 P, T;
+            Frame(s, out P, out T);
+            Vector3 pt = P + Vector3.Cross(Vector3.up, T) * (side * tb);
+            pt.y = P.y - cityDrop;
+            int ci = Mathf.FloorToInt(s / chunkLength);
+            if (poly.Count > 0 && ci != polyChunk)
+            {
+                poly.Add(pt);
+                FlushRibbon(bd, poly, polyChunk, side, height, tint, uOff);
+                poly.Clear();
+            }
+            poly.Add(pt);
+            polyChunk = ci;
+            lastTb = tb;
+        }
+        FlushRibbon(bd, poly, polyChunk, side, height, tint, uOff);
+    }
 
-    void FlushRibbon(Dictionary<int, MeshData> bd, List<Vector3> poly, int chunk, int side)
+    void FlushRibbon(Dictionary<int, MeshData> bd, List<Vector3> poly, int chunk, int side, float height, Color tint, float uOff)
     {
         if (poly.Count < 2) return;
-        AddRibbon(DataFor(bd, chunk), poly, side, Vector3.zero);
+        AddRibbon(DataFor(bd, chunk), poly, side, height, tint, uOff);
     }
 
-    // sideSign != 0: mặt hướng về phía track theo bên 'side'. Ngược lại dùng fixedInward.
-    void AddRibbon(MeshData m, List<Vector3> poly, int sideSign, Vector3 fixedInward)
+    void AddRibbon(MeshData m, List<Vector3> poly, int side, float height, Color tint, float uOff)
     {
         float len = 0f;
         for (int i = 0; i < poly.Count - 1; i++)
         {
             Vector3 a = poly[i], b = poly[i + 1];
-            float seg = new Vector2(b.x - a.x, b.z - a.z).magnitude;
+            Vector3 d = new Vector3(b.x - a.x, 0f, b.z - a.z);
+            float seg = d.magnitude;
             if (seg < 0.01f) continue;
-            Vector3 inward = sideSign != 0
-                ? (float)(-sideSign) * Vector3.Cross(Vector3.up, new Vector3(b.x - a.x, 0f, b.z - a.z))
-                : fixedInward;
-            float u0 = len / backdropTile, u1 = (len + seg) / backdropTile;
-            Vector3 a0 = new Vector3(a.x, a.y - backdropSink, a.z), a1 = new Vector3(a.x, a.y + backdropHeight, a.z);
-            Vector3 b0 = new Vector3(b.x, b.y - backdropSink, b.z), b1 = new Vector3(b.x, b.y + backdropHeight, b.z);
-            m.QuadUV(a0, b0, b1, a1, new Vector2(u0, 0f), new Vector2(u1, 0f), new Vector2(u1, 1f), new Vector2(u0, 1f), inward);
+            Vector3 inward = (float)(-side) * Vector3.Cross(Vector3.up, d);
+            float u0 = uOff + len / backdropTile, u1 = uOff + (len + seg) / backdropTile;
+            Vector3 a0 = new Vector3(a.x, a.y - backdropSink, a.z), a1 = new Vector3(a.x, a.y + height, a.z);
+            Vector3 b0 = new Vector3(b.x, b.y - backdropSink, b.z), b1 = new Vector3(b.x, b.y + height, b.z);
+            m.QuadUV(a0, b0, b1, a1, new Vector2(u0, 0f), new Vector2(u1, 0f), new Vector2(u1, 1f), new Vector2(u0, 1f), inward, tint);
             len += seg;
         }
     }
 
-    void CreateMeshObject(Transform parent, string name, MeshData d, Material mat)
+    void CreateMeshObject(Transform parent, string name, MeshData d, Material mat, bool withColors)
     {
         if (d.v.Count == 0) return;
         if (mat == null) Debug.LogWarning("[City] Chưa gán vật liệu cho " + name + ".");
         GameObject go = new GameObject(name);
         go.transform.SetParent(parent, false);
 
-        // Đỉnh đang ở tọa độ thế giới: đổi sang tọa độ cục bộ của object này để không bị lệch khi 'City' không ở gốc
         Vector3[] local = new Vector3[d.v.Count];
         for (int i = 0; i < local.Length; i++) local[i] = transform.InverseTransformPoint(d.v[i]);
 
         Mesh mesh = new Mesh { name = "CityGen_" + name, indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
         mesh.vertices = local;
         mesh.SetUVs(0, d.uv);
+        if (withColors && d.col.Count == d.v.Count) mesh.SetColors(d.col);
         mesh.SetTriangles(d.t, 0);
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();

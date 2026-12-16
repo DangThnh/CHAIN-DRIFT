@@ -11,6 +11,7 @@ Shader "ChainDrift/DriftToon"
         _DitherScale("Cỡ điểm dither (pixel)", Range(1,4)) = 1
         _DissolveAmount("Dither tan dần theo UV.y", Range(0,1)) = 0
         _Cutoff("Alpha Cutoff", Range(0,1)) = 0.5
+        _UseVertexColor("Dùng màu đỉnh (0 hoặc 1)", Range(0,1)) = 0
     }
     SubShader
     {
@@ -41,6 +42,7 @@ Shader "ChainDrift/DriftToon"
                 half _DitherScale;
                 half _DissolveAmount;
                 half _Cutoff;
+                half _UseVertexColor;
             CBUFFER_END
 
             struct Attributes
@@ -48,6 +50,7 @@ Shader "ChainDrift/DriftToon"
                 float4 positionOS : POSITION;
                 float3 normalOS : NORMAL;
                 float2 uv : TEXCOORD0;
+                float4 color : COLOR;
             };
 
             struct Varyings
@@ -55,6 +58,7 @@ Shader "ChainDrift/DriftToon"
                 float4 positionCS : SV_POSITION;
                 float3 normalWS : TEXCOORD0;
                 float2 uv : TEXCOORD1;
+                half4 color : COLOR;
             };
 
             Varyings vert(Attributes i)
@@ -63,6 +67,7 @@ Shader "ChainDrift/DriftToon"
                 o.positionCS = TransformObjectToHClip(i.positionOS.xyz);
                 o.normalWS = TransformObjectToWorldNormal(i.normalOS);
                 o.uv = TRANSFORM_TEX(i.uv, _BaseMap);
+                o.color = i.color;
                 return o;
             }
 
@@ -95,6 +100,7 @@ Shader "ChainDrift/DriftToon"
                     half3 lit = lerp(_ShadeColor.rgb, _BaseColor.rgb, q);
                     col = lerp(col, lit, _LitAmount);
                 }
+                col *= lerp(half3(1, 1, 1), i.color.rgb, _UseVertexColor);
                 return half4(col * tex.rgb, 1);
             }
             ENDHLSL
