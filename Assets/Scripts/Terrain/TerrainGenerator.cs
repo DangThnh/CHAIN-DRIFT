@@ -1,5 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
+#if UNITY_EDITOR
+using UnityEditor;
+#endif
 
 public enum TerrainMode { None, Hills, Lake }
 
@@ -12,34 +15,44 @@ public class TerrainZone
     public TerrainMode right = TerrainMode.Lake;     // bên phải theo chiều chạy
 }
 
-// Máy sinh địa hình tự nhiên dọc track. Chuột phải vào tiêu đề component: "Generate Terrain", "Clear Terrain".
+// Máy sinh địa hình tự nhiên (v2): LƯỚI THEO TRỤC THẾ GIỚI, độ cao tính từ điểm gần nhất trên đường đua.
+// Chuột phải vào tiêu đề component: "Generate Terrain", "Clear Terrain".
 // Thứ tự sinh: Build Track, Generate Overpass, Generate City, Generate Terrain, Generate Chevrons.
 // Object này nên đặt ở (0,0,0), xoay 0, scale 1.
 public class TerrainGenerator : MonoBehaviour
 {
     [Header("Đầu vào")]
     public TrackMeshBuilder track;
-    public CityGenerator city;                  // để bỏ qua vùng thành phố và hòa nền vào thành phố (có thể để trống)
+    public CityGenerator city;
     public Material terrainMaterial;            // shader ChainDrift/Terrain
     public Material waterMaterial;              // để trống = dùng terrainMaterial
     public int seed = 777;
 
     [Header("Vùng (phần trăm chiều dài track)")]
     public TerrainZone[] zones = { new TerrainZone() };
-    public bool skipCityZones = true;
-    public float cityBlend = 120f;              // hòa nền vào thành phố trong khoảng này quanh ranh giới
+    public bool skipCityZones = true;           // vùng thành phố: tắt địa hình sát đường, giữ núi xa phía sau
+    public float cityBlend = 300f;              // hòa dần từ nền thành phố sang địa hình tự nhiên
+    public float cityTerrainStart = 190f;       // trong vùng thành phố: địa hình chỉ bắt đầu từ khoảng cách này (m) tính từ mép tường chắn
+    [Range(0f, 1.5f)] public float cityMountainFactor = 0.8f;   // núi xa phía sau thành phố
 
-    [Header("Chung")]
-    public float naturalDrop = 3f;              // nền tự nhiên thấp hơn mặt đường chạy (m)
-    public float bankWidth = 7f;                // taluy dốc từ mép đường xuống nền (m)
-    public float sStep = 10f;
-    public float chunkLength = 150f;
-    public float curveMargin = 3f;
-    public bool colorsToLinear = true;          // tắt nếu màu bị nhạt hoặc quá sáng
+    [Header("Lưới địa hình")]
+    public float gridCell = 12f;                // kích thước ô lưới (m). Lớn hơn = nhẹ hơn
+    public int tileCells = 12;                  // số ô mỗi cạnh một tile
+    public int waterCellMul = 2;                // ô nước lớn gấp bao nhiêu lần ô đất (phải chia hết tileCells)
+    public float heightBlend = 24f;             // trộn độ cao nền từ các đoạn đường lân cận (m), làm mượt chỗ cua gắt
+    public float seamSink = 0.08f;              // hạ lưới dưới taluy để không z-fight
+    public bool saveMeshesAsAssets = true;      // lưu mesh vào Assets/Art/TerrainMeshes thay vì nhúng vào scene
+    public bool colorsToLinear = true;
     public bool batchingStatic = true;
 
+    [Header("Chung")]
+    public float naturalDrop = 3f;
+    public float bankWidth = 7f;
+    public float sStep = 8f;
+    public float curveMargin = 3f;
+
     [Header("Đồi núi (bên Hills)")]
-    public float flatWidth = 22f;               // vai đường phẳng
+    public float flatWidth = 22f;
     public float rampWidth = 90f;
     public float hillAmp = 24f;
     public float hillWave = 110f;
@@ -49,28 +62,28 @@ public class TerrainGenerator : MonoBehaviour
     public float mountainAmp = 120f;
     public float mountainWave = 300f;
     public float hillMaxWidth = 460f;
-    public float rockLine = 38f;                // cao hơn mặt nền bấy nhiêu thì thành đá
-    public float snowLine = 80f;                // ... thì thành tuyết
+    public float rockLine = 38f;
+    public float snowLine = 80f;
     [Range(0f, 1f)] public float rockSlope = 0.72f;
 
     [Header("Hồ (bên Lake)")]
     public bool autoWaterLevel = true;
-    public float waterLevel = 0f;               // dùng khi tắt autoWaterLevel
-    public float lakeDepthBelow = 3.5f;         // mực nước thấp hơn điểm nền thấp nhất ven hồ
-    public float grassStrip = 28f;              // thảm cỏ phẳng từ mép tường chắn tới đầu dốc bờ (m)
-    public float shoreRunRatio = 3.5f;          // chiều dài dốc bờ = độ chênh cao x hệ số này
+    public float waterLevel = 0f;
+    public float lakeDepthBelow = 3.5f;
+    public float grassStrip = 28f;
+    public float shoreRunRatio = 3.5f;
     public float minShoreRun = 25f;
     [Range(0f, 1f)] public float shoreNoise = 0.3f;
     public float bedWidth = 40f;
     public float bedDepth = 6f;
-    public float lakeWidth = 1200f;             // bề rộng dải nước tính từ đầu dốc bờ
-    public Transform lakeFillCenter;            // tùy chọn: tâm mặt nước lấp giữa hồ (đặt ở giữa hồ)
+    public float lakeWidth = 280f;              // bề rộng dải nước tính từ đầu dốc bờ (lưới nước)
+    public Transform lakeFillCenter;            // tùy chọn: tâm mặt nước lấp xa phía ngoài hồ
     public Vector2 lakeFillSize = new Vector2(3000f, 3000f);
 
     [Header("Cây")]
     public bool trees = true;
     public float treeSpacing = 9f;
-    public float treeClear = 12f;               // cách mép taluy
+    public float treeClear = 12f;
     public float treeMaxU = 260f;
     public float forestWave = 140f;
     [Range(0f, 1f)] public float forestThreshold = 0.48f;
@@ -80,7 +93,7 @@ public class TerrainGenerator : MonoBehaviour
     [Range(0f, 1f)] public float lakeTreeChance = 0.15f;
     [Range(0f, 1f)] public float pineChance = 0.7f;
     public Vector2 treeHeight = new Vector2(5f, 11f);
-    public int maxTreesPerChunk = 260;
+    public int maxTreesPerChunk = 90;           // tối đa cây mỗi tile
 
     [Header("Cánh đồng")]
     public bool fields = true;
@@ -120,11 +133,16 @@ public class TerrainGenerator : MonoBehaviour
     public Color cWaterMid = new Color(0.28f, 0.62f, 0.82f);
     public Color cDeep = new Color(0.16f, 0.40f, 0.68f);
 
-    struct Ctx
+    // ------------------------------------------------------------ kiểu dữ liệu
+    struct Info
     {
-        public float s, w, G, edgeY, limit, shoreRun;
-        public Vector3 P, T, N;
+        public bool inCity;
+        public int side;
+        public float d, u, s, Gnat, Gcity, w, edgeY;
+        public TerrainMode mode;
     }
+
+    class Seg { public float ax, az, ux, uz, len, ya, yb, sa, sb, ka, kb; }
 
     class MeshData
     {
@@ -148,21 +166,36 @@ public class TerrainGenerator : MonoBehaviour
         }
     }
 
+    class TileData
+    {
+        public int tx, tz;
+        public MeshData terr = new MeshData(), treesM = new MeshData(), water = new MeshData();
+    }
+
+    const float HC = 64f;                       // ô băm không gian
+    const string MeshFolder = "Assets/Art/TerrainMeshes";
+
     List<Vector3> pts;
     float[] cum, radius, bank;
     Vector3[] tans;
     int[] turn;
-    float total, wallOuter, sStepEff, waterY, offX, offY;
+    float total, wallOuter, waterY, offX, offY, maxBand, tileSize;
+    int wm;
     bool hasLake;
+    Seg[] segs;
+    int[] stamp;
+    int curStamp;
+    Dictionary<long, List<int>> hash;
     readonly List<Vector2> cityL = new List<Vector2>();
     readonly List<Vector2> cityR = new List<Vector2>();
-    readonly List<float> hillU = new List<float>();
     Transform root;
-    Dictionary<int, Transform> chunks;
-    Dictionary<int, int> treeCount;
+    Dictionary<long, TileData> tiles;
     long statTris;
-    int statTrees, statChunks;
-    const int ShoreSteps = 8;
+    int statTrees;
+
+    // trạng thái tạm của Query
+    float qBest, qT, qD, accY, accW, accNat;
+    int qSeg, qSide;
 
     // ------------------------------------------------------------ chính
     [ContextMenu("Generate Terrain")]
@@ -173,58 +206,52 @@ public class TerrainGenerator : MonoBehaviour
         if (zones == null || zones.Length == 0) { Debug.LogError("[Terrain] Chưa khai báo vùng."); return; }
         if (!BuildCache()) { Debug.LogError("[Terrain] Track quá ngắn hoặc chưa có waypoint."); return; }
 
+        float t0 = Time.realtimeSinceStartup;
         ClearTerrain();
         WarnIfTransformOffset();
-        sStepEff = chunkLength / Mathf.Max(1, Mathf.RoundToInt(chunkLength / Mathf.Max(2f, sStep)));
         offX = 137.31f + (seed % 997) * 1.7f;
         offY = 291.77f + (seed % 991) * 2.3f;
         ReadCityZones();
-        BuildHillColumns();
         ComputeWaterLevel();
+        BuildSegments();
+
+        float cs = Mathf.Max(2f, gridCell);
+        int nC = Mathf.Max(2, tileCells);
+        wm = Mathf.Max(1, waterCellMul);
+        if (nC % wm != 0) { wm = 1; Debug.LogWarning("[Terrain] Water Cell Mul phải chia hết Tile Cells. Đã đặt về 1."); }
+        maxBand = Mathf.Max(hillMaxWidth, grassStrip + lakeWidth) + wallOuter + 2f * cs;
+        tileSize = nC * cs;
 
         root = new GameObject("TerrainGenerated").transform;
         root.SetParent(transform, false);
-        chunks = new Dictionary<int, Transform>();
-        treeCount = new Dictionary<int, int>();
-        var terr = new Dictionary<int, MeshData>();
-        var water = new Dictionary<int, MeshData>();
+        tiles = new Dictionary<long, TileData>();
         statTris = 0; statTrees = 0;
 
-        for (int zi = 0; zi < zones.Length; zi++)
+        BuildRibbons();
+        List<Vector2Int> list = MarkTiles();
+        bool cancelled = false;
+#if UNITY_EDITOR
+        try
         {
-            TerrainZone z = zones[zi];
-            float zs = Mathf.Clamp01(z.start) * total, ze = Mathf.Clamp01(z.end) * total;
-            if (ze - zs < 10f) continue;
-            for (int sd = 0; sd < 2; sd++)
+#endif
+            for (int i = 0; i < list.Count; i++)
             {
-                int side = sd == 0 ? -1 : 1;
-                TerrainMode mode = side < 0 ? z.left : z.right;
-                if (mode == TerrainMode.None) continue;
-                if (mode == TerrainMode.Lake && !hasLake) continue;
-                foreach (Vector2 iv in Intervals(zs, ze, side))
-                {
-                    if (iv.y - iv.x < sStepEff * 2f) continue;
-                    BuildStrip(side, mode, iv.x, iv.y, terr);
-                    if (mode == TerrainMode.Lake) BuildWater(side, iv.x, iv.y, water);
-                    if (trees) PlaceTrees(side, mode, iv.x, iv.y, terr);
-                }
+#if UNITY_EDITOR
+                if (i % 8 == 0 && EditorUtility.DisplayCancelableProgressBar("Sinh địa hình", i + " / " + list.Count + " tile", i / (float)list.Count))
+                { cancelled = true; break; }
+#endif
+                BuildTile(list[i].x, list[i].y);
             }
+#if UNITY_EDITOR
         }
+        finally { EditorUtility.ClearProgressBar(); }
+#endif
+        if (cancelled) { Debug.LogWarning("[Terrain] Đã hủy. Chạy Clear Terrain trước khi sinh lại."); return; }
 
-        foreach (var kv in terr)
-        {
-            statTris += kv.Value.t.Count / 3;
-            CreateMeshObject(Chunk(kv.Key >> 1), "Terrain_" + ((kv.Key & 1) == 1 ? "R" : "L"), kv.Value, terrainMaterial);
-        }
-        foreach (var kv in water)
-        {
-            statTris += kv.Value.t.Count / 3;
-            CreateMeshObject(Chunk(kv.Key >> 1), "Water_" + ((kv.Key & 1) == 1 ? "R" : "L"), kv.Value, waterMaterial != null ? waterMaterial : terrainMaterial);
-        }
+        int objs = CreateObjects();
         BuildLakeFill();
-
-        statChunks = chunks.Count;
-        Debug.Log("[Terrain] Đã sinh " + statChunks + " đoạn, khoảng " + statTris + " tam giác, " + statTrees + " cây. Mực nước "
+        Debug.Log("[Terrain] Đã sinh " + objs + " tile, khoảng " + statTris + " tam giác, " + statTrees + " cây, trong "
+                  + (Time.realtimeSinceStartup - t0).ToString("0.0") + " s. Mực nước "
                   + (hasLake ? waterY.ToString("0.0") : "(không có hồ)") + " m. Seed " + seed + ".");
     }
 
@@ -232,10 +259,24 @@ public class TerrainGenerator : MonoBehaviour
     public void ClearTerrain()
     {
         Transform t = transform.Find("TerrainGenerated");
-        if (t == null) return;
-        foreach (MeshFilter mf in t.GetComponentsInChildren<MeshFilter>(true))
-            if (mf.sharedMesh != null && mf.sharedMesh.name.StartsWith("TerrainGen_")) DestroyImmediate(mf.sharedMesh);
-        DestroyImmediate(t.gameObject);
+        if (t != null)
+        {
+            foreach (MeshFilter mf in t.GetComponentsInChildren<MeshFilter>(true))
+                if (mf.sharedMesh != null && !IsAssetMesh(mf.sharedMesh)) DestroyImmediate(mf.sharedMesh);
+            DestroyImmediate(t.gameObject);
+        }
+#if UNITY_EDITOR
+        if (AssetDatabase.IsValidFolder(MeshFolder)) { AssetDatabase.DeleteAsset(MeshFolder); AssetDatabase.Refresh(); }
+#endif
+    }
+
+    static bool IsAssetMesh(Mesh m)
+    {
+#if UNITY_EDITOR
+        return AssetDatabase.Contains(m);
+#else
+        return false;
+#endif
     }
 
     void WarnIfTransformOffset()
@@ -286,7 +327,7 @@ public class TerrainGenerator : MonoBehaviour
         return lo;
     }
 
-    void Frame(float s, out Vector3 pos, out Vector3 tn)
+    void FrameAt(float s, out Vector3 pos, out Vector3 tn)
     {
         s = Mathf.Clamp(s, 0f, total);
         int lo = IndexAt(s), hi = Mathf.Min(lo + 1, pts.Count - 1);
@@ -298,31 +339,11 @@ public class TerrainGenerator : MonoBehaviour
         tn = tn.sqrMagnitude < 1e-6f ? Vector3.forward : tn.normalized;
     }
 
-    float BankAt(float s)
+    float YAt(float s)
     {
-        s = Mathf.Clamp(s, 0f, total);
-        int lo = IndexAt(s), hi = Mathf.Min(lo + 1, pts.Count - 1);
-        float seg = cum[hi] - cum[lo];
-        float u = seg > 1e-5f ? (s - cum[lo]) / seg : 0f;
-        return Mathf.Lerp(bank[lo], bank[hi], u);
-    }
-
-    // ------------------------------------------------------------ tiện ích nhiễu
-    static float SS(float x) { x = Mathf.Clamp01(x); return x * x * (3f - 2f * x); }
-
-    float Noise(float x, float y) { return Mathf.PerlinNoise(x + offX, y + offY); }
-    float Fbm(float x, float y) { return 0.65f * Noise(x, y) + 0.35f * Noise(x * 2.1f + 17f, y * 2.1f + 31f); }
-    float Ridged(float x, float y) { float r = 1f - Mathf.Abs(2f * Fbm(x, y) - 1f); return r * r; }
-
-    static float Hash01(int a, int b, int c)
-    {
-        unchecked
-        {
-            uint h = (uint)a * 374761393u + (uint)b * 668265263u + (uint)c * 2246822519u;
-            h = (h ^ (h >> 13)) * 1274126177u;
-            h ^= h >> 16;
-            return (h & 0xFFFFFFu) / 16777216f;
-        }
+        Vector3 p, t;
+        FrameAt(s, out p, out t);
+        return p.y;
     }
 
     // ------------------------------------------------------------ thành phố và hồ
@@ -353,23 +374,16 @@ public class TerrainGenerator : MonoBehaviour
         return infl;
     }
 
-    List<Vector2> Intervals(float a, float b, int side)
+    TerrainMode ModeAt(int side, float s)
     {
-        var res = new List<Vector2> { new Vector2(a, b) };
-        List<Vector2> cz = side < 0 ? cityL : cityR;
-        for (int c = 0; c < cz.Count; c++)
+        TerrainMode m = TerrainMode.None;
+        for (int i = 0; i < zones.Length; i++)
         {
-            float czs = cz[c].x, cze = cz[c].y;
-            var next = new List<Vector2>();
-            foreach (Vector2 iv in res)
-            {
-                if (cze <= iv.x || czs >= iv.y) { next.Add(iv); continue; }
-                if (czs > iv.x) next.Add(new Vector2(iv.x, czs));
-                if (cze < iv.y) next.Add(new Vector2(cze, iv.y));
-            }
-            res = next;
+            TerrainZone z = zones[i];
+            float zs = Mathf.Clamp01(z.start) * total, ze = Mathf.Clamp01(z.end) * total;
+            if (s >= zs && s <= ze) m = side < 0 ? z.left : z.right;
         }
-        return res;
+        return m;
     }
 
     void ComputeWaterLevel()
@@ -384,17 +398,14 @@ public class TerrainGenerator : MonoBehaviour
             {
                 int side = sd == 0 ? -1 : 1;
                 if ((side < 0 ? z.left : z.right) != TerrainMode.Lake) continue;
-                foreach (Vector2 iv in Intervals(zs, ze, side))
-                    for (float s = iv.x; s <= iv.y; s += 20f)
-                    {
-                        float w = 1f - CityInfl(side, s);
-                        if (w < 0.5f) continue;
-                        Vector3 P, T;
-                        Frame(s, out P, out T);
-                        float g = P.y - Mathf.Lerp(naturalDrop, CityDropValue(), 1f - w);
-                        minG = Mathf.Min(minG, g);
-                        hasLake = true;
-                    }
+                for (float s = zs; s <= ze; s += 20f)
+                {
+                    float infl = CityInfl(side, s);
+                    if (infl > 0.5f) continue;
+                    float g = YAt(s) - Mathf.Lerp(naturalDrop, CityDropValue(), infl);
+                    minG = Mathf.Min(minG, g);
+                    hasLake = true;
+                }
             }
         }
         if (!hasLake) return;
@@ -403,152 +414,229 @@ public class TerrainGenerator : MonoBehaviour
         {
             waterY = Mathf.Min(waterLevel, minG - 1f);
             if (waterY < waterLevel - 0.01f)
-                Debug.LogWarning("[Terrain] Mực nước " + waterLevel + " cao hơn nền ven hồ. Đã hạ xuống " + waterY.ToString("0.0") + " để nước không sát đường.");
+                Debug.LogWarning("[Terrain] Mực nước " + waterLevel + " cao hơn nền ven hồ. Đã hạ xuống " + waterY.ToString("0.0") + " m để nước không sát đường.");
         }
     }
 
-    // ------------------------------------------------------------ khung hình học tại một vị trí dọc đường
-    Ctx MakeCtx(int side, TerrainMode mode, float s)
+    // ------------------------------------------------------------ tiện ích nhiễu
+    static float SS(float x) { x = Mathf.Clamp01(x); return x * x * (3f - 2f * x); }
+    float Noise(float x, float y) { return Mathf.PerlinNoise(x + offX, y + offY); }
+    float Fbm(float x, float y) { return 0.65f * Noise(x, y) + 0.35f * Noise(x * 2.1f + 17f, y * 2.1f + 31f); }
+    float Ridged(float x, float y) { float r = 1f - Mathf.Abs(2f * Fbm(x, y) - 1f); return r * r; }
+
+    static float Hash01(int a, int b, int c)
     {
-        Ctx c = new Ctx();
-        Vector3 P, T;
-        Frame(s, out P, out T);
-        c.s = s; c.P = P; c.T = T;
-        c.N = Vector3.Cross(Vector3.up, T) * side;
-        c.w = 1f - CityInfl(side, s);
-        float drop = Mathf.Lerp(naturalDrop, CityDropValue(), 1f - c.w);
-        c.G = P.y - drop;
-        float lat = side * wallOuter;
-        c.edgeY = P.y + Mathf.Sin(BankAt(s) * Mathf.Deg2Rad) * lat - 0.3f;
-        int idx = IndexAt(s);
-        c.limit = turn[idx] == side ? Mathf.Max(0f, radius[idx] - curveMargin - wallOuter) : float.MaxValue;
-        if (mode == TerrainMode.Lake)
+        unchecked
         {
-            float h = Mathf.Max(0.5f, c.G - waterY);
-            c.shoreRun = Mathf.Max(minShoreRun, h * shoreRunRatio) * (1f + shoreNoise * (Noise(s / 90f, 3.3f) * 2f - 1f));
+            uint h = (uint)a * 374761393u + (uint)b * 668265263u + (uint)c * 2246822519u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            return (h & 0xFFFFFFu) / 16777216f;
         }
-        return c;
     }
 
-    float Height(TerrainMode mode, Ctx c, float u)
+    static long CellKey(int a, int b) { return (((long)a) << 32) | (uint)b; }
+
+    // ------------------------------------------------------------ truy vấn điểm gần nhất trên đường đua
+    void BuildSegments()
     {
-        if (u <= bankWidth) return Mathf.Lerp(c.edgeY, c.G, SS(u / Mathf.Max(0.1f, bankWidth)));
-        float y;
-        if (mode == TerrainMode.Lake)
+        int n = pts.Count;
+        int k = Mathf.Max(1, Mathf.RoundToInt(12f / Mathf.Max(0.5f, track.sampleSpacing)));
+        var idx = new List<int>();
+        for (int i = 0; i < n; i += k) idx.Add(i);
+        if (idx[idx.Count - 1] != n - 1) idx.Add(n - 1);
+        var list = new List<Seg>();
+        for (int a = 0; a < idx.Count - 1; a++)
         {
-            if (u <= grassStrip) y = c.G;
-            else
+            int i0 = idx[a], i1 = idx[a + 1];
+            float dx = pts[i1].x - pts[i0].x, dz = pts[i1].z - pts[i0].z;
+            float len = Mathf.Sqrt(dx * dx + dz * dz);
+            if (len < 0.05f) continue;
+            list.Add(new Seg
             {
-                float k = (u - grassStrip) / Mathf.Max(1f, c.shoreRun);
-                if (k <= 1f) y = Mathf.Lerp(c.G, waterY, 0.5f * (k + SS(k)));
-                else y = waterY - bedDepth * SS((u - grassStrip - c.shoreRun) / Mathf.Max(1f, bedWidth));
-            }
-            return Mathf.Lerp(c.G, y, c.w);
+                ax = pts[i0].x,
+                az = pts[i0].z,
+                ux = dx / len,
+                uz = dz / len,
+                len = len,
+                ya = pts[i0].y,
+                yb = pts[i1].y,
+                sa = cum[i0],
+                sb = cum[i1],
+                ka = bank[i0],
+                kb = bank[i1]
+            });
         }
-        float roll = (Noise(c.s / 70f, u / 70f) - 0.5f) * 2f * rollAmp * SS((u - bankWidth) / 20f);
+        segs = list.ToArray();
+        stamp = new int[segs.Length];
+        curStamp = 0;
+        hash = new Dictionary<long, List<int>>();
+        for (int i = 0; i < segs.Length; i++)
+        {
+            Seg g = segs[i];
+            float bx = g.ax + g.ux * g.len, bz = g.az + g.uz * g.len;
+            int x0 = Mathf.FloorToInt(Mathf.Min(g.ax, bx) / HC), x1 = Mathf.FloorToInt(Mathf.Max(g.ax, bx) / HC);
+            int z0 = Mathf.FloorToInt(Mathf.Min(g.az, bz) / HC), z1 = Mathf.FloorToInt(Mathf.Max(g.az, bz) / HC);
+            for (int cx = x0; cx <= x1; cx++)
+                for (int cz = z0; cz <= z1; cz++)
+                {
+                    long key = CellKey(cx, cz);
+                    List<int> l;
+                    if (!hash.TryGetValue(key, out l)) { l = new List<int>(); hash[key] = l; }
+                    l.Add(i);
+                }
+        }
+    }
+
+    void ScanRing(int cx, int cz, int r, float x, float z, bool pass2)
+    {
+        for (int dz = -r; dz <= r; dz++)
+        {
+            bool edgeRow = dz == -r || dz == r;
+            int step = (edgeRow || r == 0) ? 1 : 2 * r;
+            for (int dx = -r; dx <= r; dx += step)
+            {
+                List<int> list;
+                if (!hash.TryGetValue(CellKey(cx + dx, cz + dz), out list)) continue;
+                for (int k = 0; k < list.Count; k++)
+                {
+                    int si = list[k];
+                    if (stamp[si] == curStamp) continue;
+                    stamp[si] = curStamp;
+                    Seg g = segs[si];
+                    float t = Mathf.Clamp01(((x - g.ax) * g.ux + (z - g.az) * g.uz) / g.len);
+                    float qx = g.ax + g.ux * g.len * t - x, qz = g.az + g.uz * g.len * t - z;
+                    float d2 = qx * qx + qz * qz;
+                    if (!pass2)
+                    {
+                        if (d2 < qBest) { qBest = d2; qSeg = si; qT = t; }
+                    }
+                    else
+                    {
+                        float dist = Mathf.Sqrt(d2);
+                        if (dist > qD + heightBlend) continue;
+                        float wg = 1f - (dist - qD) / heightBlend;
+                        float wt = wg * wg;
+                        float sj = Mathf.Lerp(g.sa, g.sb, t);
+                        accY += wt * Mathf.Lerp(g.ya, g.yb, t);
+                        accW += wt;
+                        accNat += wt * (1f - CityInfl(qSide, sj));
+                    }
+                }
+            }
+        }
+    }
+
+    bool Query(float x, float z, out Info I) { return Query(x, z, maxBand, out I); }
+
+    bool Query(float x, float z, float limit, out Info I)
+    {
+        I = default(Info);
+        if (segs == null || segs.Length == 0) return false;
+        int cx = Mathf.FloorToInt(x / HC), cz = Mathf.FloorToInt(z / HC);
+        int maxR = Mathf.CeilToInt(limit / HC) + 1;
+        qBest = float.MaxValue; qSeg = -1; qT = 0f;
+        curStamp++;
+        int rUsed = 0;
+        for (int r = 0; r <= maxR; r++)
+        {
+            if (r >= 1)
+            {
+                float lim = (r - 1) * HC;
+                if (qSeg < 0) { if (lim > limit) break; }
+                else if (lim >= Mathf.Sqrt(qBest) + heightBlend) break;
+            }
+            rUsed = r;
+            ScanRing(cx, cz, r, x, z, false);
+        }
+        if (qSeg < 0) return false;
+        float d = Mathf.Sqrt(qBest);
+        if (d > limit) return false;
+
+        Seg g = segs[qSeg];
+        float t = qT;
+        float s = Mathf.Lerp(g.sa, g.sb, t);
+        float ny = Mathf.Lerp(g.ya, g.yb, t);
+        float bk = Mathf.Lerp(g.ka, g.kb, t);
+        float nx = g.ax + g.ux * g.len * t, nz = g.az + g.uz * g.len * t;
+        float lat = (x - nx) * g.uz - (z - nz) * g.ux;
+        int side = lat >= 0f ? 1 : -1;
+
+        float infl = CityInfl(side, s);
+        float ySum = ny, wSum = 1f, natW = 1f - infl;
+        if (heightBlend > 0.5f)
+        {
+            qD = d; qSide = side; accY = 0f; accW = 0f; accNat = 0f;
+            curStamp++;
+            for (int r = 0; r <= rUsed; r++) ScanRing(cx, cz, r, x, z, true);
+            if (accW > 1e-5f) { ySum = accY; wSum = accW; natW = accNat; }
+        }
+        float gy = ySum / wSum;
+        I.side = side; I.d = d; I.u = d - wallOuter; I.s = s;
+        I.Gnat = gy - naturalDrop;
+        I.Gcity = gy - CityDropValue();
+        I.w = Mathf.Clamp01(natW / wSum);
+        I.edgeY = ny + Mathf.Sin(bk * Mathf.Deg2Rad) * side * wallOuter - 0.3f;
+        I.inCity = infl >= 0.999f;
+        I.mode = ModeAt(side, s);
+        return true;
+    }
+
+    // ------------------------------------------------------------ độ cao
+    float MountainFade(float u) { return 1f - SS((u - hillMaxWidth * 0.78f) / Mathf.Max(1f, hillMaxWidth * 0.22f)); }
+
+    float ShoreRun(in Info I, float x, float z)
+    {
+        float run = Mathf.Max(minShoreRun, Mathf.Max(0.5f, I.Gnat - waterY) * shoreRunRatio);
+        return run * (1f + shoreNoise * (Noise(x / 90f, z / 90f) * 2f - 1f));
+    }
+
+    float NaturalAbove(in Info I, float x, float z, float u)
+    {
+        if (I.mode == TerrainMode.Lake && hasLake)
+        {
+            if (u <= grassStrip) return I.Gnat;
+            float run = Mathf.Max(1f, ShoreRun(I, x, z));
+            float k = (u - grassStrip) / run;
+            if (k <= 1f) return Mathf.Lerp(I.Gnat, waterY, 0.5f * (k + SS(k)));
+            return waterY - bedDepth * SS((u - grassStrip - run) / Mathf.Max(1f, bedWidth));
+        }
+        float roll = (Noise(x / 70f, z / 70f) - 0.5f) * 2f * rollAmp * SS((u - bankWidth) / 20f);
         float ramp = SS((u - flatWidth) / Mathf.Max(1f, rampWidth));
-        float hills = hillAmp * ramp * Fbm(c.s / hillWave, u / hillWave);
-        float mt = mountainAmp * SS((u - mountainStart) / Mathf.Max(1f, mountainRamp)) * Ridged(c.s / mountainWave, u / mountainWave);
-        float edge = 1f - SS((u - hillMaxWidth * 0.78f) / Mathf.Max(1f, hillMaxWidth * 0.22f));
-        y = c.G + (roll + hills + mt * edge) * c.w;
-        return y;
+        float hills = hillAmp * ramp * Fbm(x / hillWave, z / hillWave);
+        float mt = mountainAmp * SS((u - mountainStart) / Mathf.Max(1f, mountainRamp)) * Ridged(x / mountainWave, z / mountainWave)
+                   * MountainFade(u) * I.w;
+        return I.Gnat + roll + hills + mt;
     }
 
-    // ------------------------------------------------------------ cột (vị trí ngang) của lưới
-    void BuildHillColumns()
+    float Total(in Info I, float x, float z)
     {
-        hillU.Clear();
-        hillU.Add(0f);
-        hillU.Add(bankWidth);
-        float cur = bankWidth;
-        float maxU = Mathf.Max(bankWidth + 10f, hillMaxWidth);
-        while (cur < maxU - 0.1f)
+        float u = Mathf.Max(0f, I.u);
+        float gCity = I.Gcity - 0.12f;
+        if (u <= bankWidth)
         {
-            float st = cur < 40f ? 5f : cur < 100f ? 10f : cur < 220f ? 20f : 40f;
-            cur = Mathf.Min(maxU, cur + st);
-            hillU.Add(cur);
+            float ground = Mathf.Lerp(gCity, I.Gnat, I.w);
+            return Mathf.Lerp(I.edgeY, ground, SS(u / Mathf.Max(0.1f, bankWidth)));
         }
+        float mtCity = mountainAmp * cityMountainFactor * SS((u - cityTerrainStart) / Mathf.Max(1f, mountainRamp))
+                       * Ridged(x / mountainWave, z / mountainWave) * MountainFade(u);
+        float yCity = gCity + mtCity;
+        if (I.w <= 0.001f) return yCity;
+        return Mathf.Lerp(yCity, NaturalAbove(I, x, z, u), I.w);
     }
 
-    float[] Columns(TerrainMode mode, Ctx c)
+    // Lưới: vùng taluy được lấp bằng dải riêng, nên hạ lưới xuống một chút ở đó
+    float GridH(in Info I, float x, float z)
     {
-        float[] a;
-        if (mode == TerrainMode.Hills)
+        if (I.u < bankWidth)
         {
-            a = hillU.ToArray();
+            float ground = Mathf.Lerp(I.Gcity - 0.12f, I.Gnat, I.w);
+            return Mathf.Min(ground, I.edgeY) - seamSink;
         }
-        else
-        {
-            int ng = Mathf.Max(1, Mathf.CeilToInt((grassStrip - bankWidth) / 9f));
-            a = new float[2 + ng + ShoreSteps + 2];
-            a[0] = 0f; a[1] = bankWidth;
-            int k = 2;
-            for (int i = 1; i <= ng; i++) a[k++] = Mathf.Lerp(bankWidth, grassStrip, i / (float)ng);
-            for (int i = 1; i <= ShoreSteps; i++) a[k++] = grassStrip + c.shoreRun * i / (float)ShoreSteps;
-            for (int i = 1; i <= 2; i++) a[k++] = grassStrip + c.shoreRun + bedWidth * i / 2f;
-        }
-        for (int i = 0; i < a.Length; i++) a[i] = Mathf.Min(a[i], c.limit);
-        return a;
+        return Total(I, x, z);
     }
 
-    List<float> RowList(float a, float b)
-    {
-        var rows = new List<float> { a };
-        float s = Mathf.Ceil(a / sStepEff + 0.001f) * sStepEff;
-        for (; s < b - 0.01f; s += sStepEff) if (s > a + 0.01f) rows.Add(s);
-        rows.Add(b);
-        return rows;
-    }
-
-    // ------------------------------------------------------------ mặt đất
-    void BuildStrip(int side, TerrainMode mode, float a, float b, Dictionary<int, MeshData> terr)
-    {
-        List<float> rows = RowList(a, b);
-        int n = rows.Count;
-        if (n < 2) return;
-        var ctxs = new Ctx[n];
-        var us = new float[n][];
-        var ps = new Vector3[n][];
-        for (int i = 0; i < n; i++)
-        {
-            ctxs[i] = MakeCtx(side, mode, rows[i]);
-            us[i] = Columns(mode, ctxs[i]);
-            ps[i] = new Vector3[us[i].Length];
-            for (int k = 0; k < us[i].Length; k++)
-            {
-                float u = us[i][k];
-                Vector3 p = ctxs[i].P + ctxs[i].N * (wallOuter + u);
-                p.y = Height(mode, ctxs[i], u);
-                ps[i][k] = p;
-            }
-        }
-        for (int i = 0; i < n - 1; i++)
-        {
-            int len = us[i].Length;
-            if (us[i + 1].Length != len) continue;
-            int ci = Mathf.FloorToInt(0.5f * (rows[i] + rows[i + 1]) / chunkLength);
-            MeshData m = DataFor(terr, ci * 2 + (side > 0 ? 1 : 0));
-            float G = 0.5f * (ctxs[i].G + ctxs[i + 1].G);
-            for (int k = 0; k < len - 1; k++)
-            {
-                Vector3 A = ps[i][k], B = ps[i][k + 1], C = ps[i + 1][k + 1], D = ps[i + 1][k];
-                Face(m, mode, A, B, C, rows[i], rows[i], rows[i + 1], us[i][k], us[i][k + 1], us[i + 1][k + 1], G);
-                Face(m, mode, A, C, D, rows[i], rows[i + 1], rows[i + 1], us[i][k], us[i + 1][k + 1], us[i + 1][k], G);
-            }
-        }
-    }
-
-    void Face(MeshData m, TerrainMode mode, Vector3 a, Vector3 b, Vector3 c, float sa, float sb, float sc,
-              float ua, float ub, float uc, float G)
-    {
-        Vector3 n = Vector3.Cross(b - a, c - a);
-        if (n.sqrMagnitude < 1e-6f) return;
-        n.Normalize();
-        if (n.y < 0f) n = -n;
-        float s = (sa + sb + sc) / 3f, u = (ua + ub + uc) / 3f, y = (a.y + b.y + c.y) / 3f;
-        m.Tri(a, b, c, FaceColor(mode, s, u, y, G, n.y), Vector3.up);
-    }
-
+    // ------------------------------------------------------------ màu
     Color Grass(float s, float u)
     {
         float n = Fbm(s / 80f, u / 80f);
@@ -575,7 +663,7 @@ public class TerrainGenerator : MonoBehaviour
     Color FaceColor(TerrainMode mode, float s, float u, float y, float G, float ny)
     {
         if (u < bankWidth * 0.8f) return cBank;
-        if (mode == TerrainMode.Lake)
+        if (mode == TerrainMode.Lake && hasLake)
         {
             if (y < waterY - 0.4f) return cBed;
             if (y < waterY + 1.8f) return cSand;
@@ -589,135 +677,270 @@ public class TerrainGenerator : MonoBehaviour
         return Grass(s, u);
     }
 
-    // ------------------------------------------------------------ nước
-    void BuildWater(int side, float a, float b, Dictionary<int, MeshData> water)
+    // ------------------------------------------------------------ tile
+    TileData GetTile(int tx, int tz)
     {
-        List<float> rows = RowList(a, b);
-        int n = rows.Count;
-        if (n < 2) return;
-        const int cols = 5;
-        var pp = new Vector3[n][];
-        for (int i = 0; i < n; i++)
+        long key = CellKey(tx, tz);
+        TileData td;
+        if (!tiles.TryGetValue(key, out td)) { td = new TileData { tx = tx, tz = tz }; tiles[key] = td; }
+        return td;
+    }
+
+    TileData TileAtWorld(float x, float z)
+    {
+        return GetTile(Mathf.FloorToInt(x / tileSize), Mathf.FloorToInt(z / tileSize));
+    }
+
+    List<Vector2Int> MarkTiles()
+    {
+        var set = new HashSet<long>();
+        var list = new List<Vector2Int>();
+        for (int i = 0; i < segs.Length; i++)
         {
-            Ctx c = MakeCtx(side, TerrainMode.Lake, rows[i]);
-            float far = Mathf.Min(grassStrip + lakeWidth, c.limit);
-            float[] u = new float[cols];
-            u[0] = grassStrip;
-            u[1] = grassStrip + c.shoreRun + 12f;
-            u[2] = grassStrip + c.shoreRun + 70f;
-            u[3] = grassStrip + c.shoreRun + 220f;
-            u[4] = grassStrip + lakeWidth;
-            pp[i] = new Vector3[cols];
-            for (int k = 0; k < cols; k++)
+            Seg g = segs[i];
+            int tx0 = Mathf.FloorToInt((g.ax - maxBand) / tileSize), tx1 = Mathf.FloorToInt((g.ax + maxBand) / tileSize);
+            int tz0 = Mathf.FloorToInt((g.az - maxBand) / tileSize), tz1 = Mathf.FloorToInt((g.az + maxBand) / tileSize);
+            for (int tx = tx0; tx <= tx1; tx++)
+                for (int tz = tz0; tz <= tz1; tz++)
+                    if (set.Add(CellKey(tx, tz))) list.Add(new Vector2Int(tx, tz));
+        }
+        return list;
+    }
+
+    void BuildTile(int tx, int tz)
+    {
+        int n = Mathf.Max(2, tileCells);
+        float cs = Mathf.Max(2f, gridCell);
+        float x0 = tx * tileSize, z0 = tz * tileSize;
+
+        Info c;
+        if (!Query(x0 + tileSize * 0.5f, z0 + tileSize * 0.5f, maxBand + tileSize * 0.75f, out c)) return;
+
+        TileData td = GetTile(tx, tz);
+        int vn = n + 1;
+        Info[] inf = new Info[vn * vn];
+        float[] hv = new float[vn * vn];
+        bool[] ok = new bool[vn * vn];
+        for (int iz = 0; iz < vn; iz++)
+            for (int ix = 0; ix < vn; ix++)
             {
-                Vector3 p = c.P + c.N * (wallOuter + Mathf.Min(u[k], far));
-                p.y = waterY - 0.05f;
-                pp[i][k] = p;
+                int k = iz * vn + ix;
+                float x = x0 + ix * cs, z = z0 + iz * cs;
+                ok[k] = Query(x, z, out inf[k]);
+                hv[k] = ok[k] ? GridH(inf[k], x, z) : 0f;
+            }
+
+        float cityCut = cityTerrainStart - 8f;
+        for (int iz = 0; iz < n; iz++)
+            for (int ix = 0; ix < n; ix++)
+            {
+                int a = iz * vn + ix, b = a + 1, cc = a + vn, d = cc + 1;
+                if (!(ok[a] && ok[b] && ok[cc] && ok[d])) continue;
+                if (inf[a].u < bankWidth && inf[b].u < bankWidth && inf[cc].u < bankWidth && inf[d].u < bankWidth) continue;
+                int none = (inf[a].mode == TerrainMode.None ? 1 : 0) + (inf[b].mode == TerrainMode.None ? 1 : 0)
+                         + (inf[cc].mode == TerrainMode.None ? 1 : 0) + (inf[d].mode == TerrainMode.None ? 1 : 0);
+                if (none > 1) continue;
+                if (inf[a].inCity && inf[b].inCity && inf[cc].inCity && inf[d].inCity
+                    && inf[a].u < cityCut && inf[b].u < cityCut && inf[cc].u < cityCut && inf[d].u < cityCut) continue;
+                if (hasLake && inf[a].mode == TerrainMode.Lake && inf[b].mode == TerrainMode.Lake && inf[cc].mode == TerrainMode.Lake
+                    && inf[d].mode == TerrainMode.Lake
+                    && hv[a] < waterY - 1.5f && hv[b] < waterY - 1.5f && hv[cc] < waterY - 1.5f && hv[d] < waterY - 1.5f) continue;
+
+                Vector3 pa = new Vector3(x0 + ix * cs, hv[a], z0 + iz * cs);
+                Vector3 pb = new Vector3(x0 + (ix + 1) * cs, hv[b], z0 + iz * cs);
+                Vector3 pc = new Vector3(x0 + ix * cs, hv[cc], z0 + (iz + 1) * cs);
+                Vector3 pd = new Vector3(x0 + (ix + 1) * cs, hv[d], z0 + (iz + 1) * cs);
+                if (((ix + iz) & 1) == 0)
+                {
+                    EmitTri(td.terr, pa, pc, pd, inf[a], inf[cc], inf[d]);
+                    EmitTri(td.terr, pa, pd, pb, inf[a], inf[d], inf[b]);
+                }
+                else
+                {
+                    EmitTri(td.terr, pa, pc, pb, inf[a], inf[cc], inf[b]);
+                    EmitTri(td.terr, pb, pc, pd, inf[b], inf[cc], inf[d]);
+                }
+            }
+
+        if (hasLake) BuildWater(td, x0, z0, cs, n);
+        if (trees) BuildTrees(td, x0, z0);
+    }
+
+    void EmitTri(MeshData m, Vector3 a, Vector3 b, Vector3 c, in Info ia, in Info ib, in Info ic)
+    {
+        Vector3 nrm = Vector3.Cross(b - a, c - a);
+        if (nrm.sqrMagnitude < 1e-8f) return;
+        nrm.Normalize();
+        if (nrm.y < 0f) nrm = -nrm;
+        float u = (ia.u + ib.u + ic.u) / 3f, s = (ia.s + ib.s + ic.s) / 3f, G = (ia.Gnat + ib.Gnat + ic.Gnat) / 3f;
+        float y = (a.y + b.y + c.y) / 3f;
+        TerrainMode mode = ia.mode != TerrainMode.None ? ia.mode : (ib.mode != TerrainMode.None ? ib.mode : ic.mode);
+        m.Tri(a, b, c, FaceColor(mode, s, u, y, G, nrm.y), Vector3.up);
+        statTris++;
+    }
+
+    // ------------------------------------------------------------ taluy dọc đường (dải hẹp, chính xác sát mép tường chắn)
+    void BuildRibbons()
+    {
+        float step = Mathf.Max(4f, sStep);
+        for (int zi = 0; zi < zones.Length; zi++)
+        {
+            TerrainZone z = zones[zi];
+            float zs = Mathf.Clamp01(z.start) * total, ze = Mathf.Clamp01(z.end) * total;
+            for (int sd = 0; sd < 2; sd++)
+            {
+                int side = sd == 0 ? -1 : 1;
+                TerrainMode mode = side < 0 ? z.left : z.right;
+                if (mode == TerrainMode.None) continue;
+                if (mode == TerrainMode.Lake && !hasLake) continue;
+                Vector3[] prev = null;
+                for (float s = zs; s <= ze + 0.01f; s += step)
+                {
+                    if (CityInfl(side, s) >= 0.999f) { prev = null; continue; }
+                    Vector3 P, T;
+                    FrameAt(s, out P, out T);
+                    Vector3 N = Vector3.Cross(Vector3.up, T) * side;
+                    int idx = IndexAt(s);
+                    float lim = turn[idx] == side ? Mathf.Max(0.5f, radius[idx] - curveMargin - wallOuter) : float.MaxValue;
+                    Vector3[] cur = new Vector3[3];
+                    bool good = true;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        float u = Mathf.Min(bankWidth * c * 0.5f, lim);
+                        Vector3 p = P + N * (wallOuter + u);
+                        Info I;
+                        if (!Query(p.x, p.z, out I)) { good = false; break; }
+                        p.y = Total(I, p.x, p.z);
+                        cur[c] = p;
+                    }
+                    if (!good) { prev = null; continue; }
+                    if (prev != null)
+                    {
+                        TileData td = TileAtWorld((cur[0].x + prev[2].x) * 0.5f, (cur[0].z + prev[2].z) * 0.5f);
+                        for (int c = 0; c < 2; c++)
+                        {
+                            td.terr.Quad(prev[c], cur[c], cur[c + 1], prev[c + 1], cBank, Vector3.up);
+                            statTris += 2;
+                        }
+                    }
+                    prev = cur;
+                }
             }
         }
-        Color[] col = { cFoam, cShallow, cWaterMid, cDeep };
-        for (int i = 0; i < n - 1; i++)
-        {
-            int ci = Mathf.FloorToInt(0.5f * (rows[i] + rows[i + 1]) / chunkLength);
-            MeshData m = DataFor(water, ci * 2 + (side > 0 ? 1 : 0));
-            for (int k = 0; k < cols - 1; k++)
-                m.Quad(pp[i][k], pp[i][k + 1], pp[i + 1][k + 1], pp[i + 1][k], col[k], Vector3.up);
-        }
+    }
+
+    // ------------------------------------------------------------ nước (lưới phẳng, ô lớn)
+    void BuildWater(TileData td, float x0, float z0, float cs, int n)
+    {
+        float wcs = cs * wm;
+        int wn = n / wm;
+        for (int cz = 0; cz < wn; cz++)
+            for (int cx = 0; cx < wn; cx++)
+            {
+                float xa = x0 + cx * wcs, za = z0 + cz * wcs;
+                float xc = xa + wcs * 0.5f, zc = za + wcs * 0.5f;
+                Info I;
+                if (!Query(xc, zc, out I)) continue;
+                if (I.mode != TerrainMode.Lake || I.inCity || I.w < 0.35f) continue;
+                if (I.u < grassStrip - wcs || I.u > grassStrip + lakeWidth) continue;
+                float h = Total(I, xc, zc);
+                if (h > waterY + 3f) continue;
+                float depth = waterY - h;
+                Color col = depth < 1.2f ? cFoam : (depth < 4f ? cShallow : (depth < 9f ? cWaterMid : cDeep));
+                Vector3 a = new Vector3(xa, waterY, za), b = new Vector3(xa + wcs, waterY, za);
+                Vector3 c = new Vector3(xa + wcs, waterY, za + wcs), d = new Vector3(xa, waterY, za + wcs);
+                td.water.Quad(a, d, c, b, col, Vector3.up);
+                statTris += 2;
+            }
     }
 
     void BuildLakeFill()
     {
         if (!hasLake || lakeFillCenter == null) return;
         Vector3 c = lakeFillCenter.position;
-        float hx = lakeFillSize.x * 0.5f, hz = lakeFillSize.y * 0.5f, y = waterY - 0.12f;
+        float hx = lakeFillSize.x * 0.5f, hz = lakeFillSize.y * 0.5f, y = waterY - 0.15f;
         var m = new MeshData();
         m.Quad(new Vector3(c.x - hx, y, c.z - hz), new Vector3(c.x + hx, y, c.z - hz),
                new Vector3(c.x + hx, y, c.z + hz), new Vector3(c.x - hx, y, c.z + hz), cDeep, Vector3.up);
-        CreateMeshObject(root, "LakeFill", m, waterMaterial != null ? waterMaterial : terrainMaterial);
+        GameObject go = new GameObject("LakeFill");
+        go.transform.SetParent(root, false);
+        AttachMesh(go, "LakeFill", m, waterMaterial != null ? waterMaterial : terrainMaterial);
         Debug.LogWarning("[Terrain] LakeFill phủ vùng " + lakeFillSize + " m quanh tâm đã chọn. Nếu nước tràn ra ngoài khu vực hồ, giảm kích thước.");
     }
 
     // ------------------------------------------------------------ cây
-    void PlaceTrees(int side, TerrainMode mode, float a, float b, Dictionary<int, MeshData> terr)
+    void BuildTrees(TileData td, float x0, float z0)
     {
         float ts = Mathf.Max(3f, treeSpacing);
-        int i0 = Mathf.CeilToInt(a / ts), i1 = Mathf.FloorToInt(b / ts);
+        int ix0 = Mathf.CeilToInt(x0 / ts), ix1 = Mathf.CeilToInt((x0 + tileSize) / ts) - 1;
+        int iz0 = Mathf.CeilToInt(z0 / ts), iz1 = Mathf.CeilToInt((z0 + tileSize) / ts) - 1;
         float uMin = Mathf.Max(bankWidth + treeClear, 6f);
-        for (int isx = i0; isx <= i1; isx++)
-        {
-            float s = isx * ts;
-            Ctx c = MakeCtx(side, mode, s);
-            if (c.w < 0.3f) continue;
-            float uMax = mode == TerrainMode.Hills ? Mathf.Min(treeMaxU, c.limit - 4f) : Mathf.Min(grassStrip - 4f, c.limit - 4f);
-            if (uMax <= uMin) continue;
-            int key = Mathf.FloorToInt(s / chunkLength) * 2 + (side > 0 ? 1 : 0);
-
-            for (float u0 = uMin; u0 < uMax; u0 += ts)
+        int count = 0;
+        for (int ix = ix0; ix <= ix1; ix++)
+            for (int iz = iz0; iz <= iz1; iz++)
             {
-                int iu = Mathf.FloorToInt(u0 / ts);
-                float h1 = Hash01(isx, iu, seed + 21), h2 = Hash01(isx, iu, seed + 22);
-                float h3 = Hash01(isx, iu, seed + 23), h4 = Hash01(isx, iu, seed + 24), h5 = Hash01(isx, iu, seed + 25);
-                float u = u0 + (h1 - 0.5f) * ts * 0.8f;
-                float sOff = (h2 - 0.5f) * ts * 0.8f;
-                if (u < uMin || u > uMax) continue;
+                if (count >= maxTreesPerChunk) return;
+                float h1 = Hash01(ix, iz, seed + 21), h2 = Hash01(ix, iz, seed + 22), h3 = Hash01(ix, iz, seed + 23);
+                float h4 = Hash01(ix, iz, seed + 24), h5 = Hash01(ix, iz, seed + 25);
+                float x = ix * ts + (h1 - 0.5f) * ts * 0.8f, z = iz * ts + (h2 - 0.5f) * ts * 0.8f;
+                Info I;
+                if (!Query(x, z, out I)) continue;
+                if (I.mode == TerrainMode.None || I.inCity || I.w < 0.3f) continue;
+                bool lake = I.mode == TerrainMode.Lake && hasLake;
+                float uMax = lake ? grassStrip - 4f : treeMaxU;
+                if (I.u < uMin || I.u > uMax) continue;
 
                 float chance;
-                if (mode == TerrainMode.Lake) chance = lakeTreeChance;
+                if (lake) chance = lakeTreeChance;
                 else
                 {
-                    float f = Fbm(s / forestWave + 31f, u / forestWave + 57f);
+                    float f = Fbm(x / forestWave + 31f, z / forestWave + 57f);
                     chance = f > forestThreshold ? Mathf.Lerp(0.55f, 0.95f, Mathf.InverseLerp(forestThreshold, 1f, f)) : scatterChance;
                 }
                 if (h3 > chance) continue;
-                if (mode == TerrainMode.Hills && IsFieldCell(s, u)) continue;
+                if (!lake && IsFieldCell(I.s, I.u)) continue;
 
-                float y = Height(mode, c, u);
-                float dy = (Height(mode, c, u + 2.5f) - Height(mode, c, u - 2.5f)) / 5f;
-                if (Mathf.Abs(dy) > treeMaxSlope) continue;
-                if (y - c.G > treeLine) continue;
-                if (mode == TerrainMode.Lake && y < waterY + 2.2f) continue;
+                float y = GridH(I, x, z);
+                Info I2, I3;
+                if (!Query(x + 2.5f, z, out I2) || !Query(x, z + 2.5f, out I3)) continue;
+                float sx = (GridH(I2, x + 2.5f, z) - y) / 2.5f, sz = (GridH(I3, x, z + 2.5f) - y) / 2.5f;
+                if (Mathf.Max(Mathf.Abs(sx), Mathf.Abs(sz)) > treeMaxSlope) continue;
+                if (y - I.Gnat > treeLine) continue;
+                if (lake && y < waterY + 2.2f) continue;
 
-                int count;
-                treeCount.TryGetValue(key, out count);
-                if (count >= maxTreesPerChunk) continue;
-                treeCount[key] = count + 1;
-
-                Vector3 pos = c.P + c.N * (wallOuter + u) + c.T * sOff;
-                pos.y = y;
+                Vector3 pos = new Vector3(x, y, z);
                 float h = Mathf.Lerp(treeHeight.x, treeHeight.y, h4);
                 Color fol = foliage[Mathf.Min(foliage.Length - 1, Mathf.FloorToInt(h5 * foliage.Length))];
-                MeshData m = DataFor(terr, key);
-                if (h5 < pineChance) AddPine(m, pos, h, fol, h1 * 6.28f);
-                else AddRound(m, pos, h, fol);
+                if (h5 < pineChance) AddPine(td.treesM, pos, h, fol, h1 * 6.28f);
+                else AddRound(td.treesM, pos, h, fol);
                 statTrees++;
+                statTris += 14;
+                count++;
             }
-        }
     }
 
     void AddTrunk(MeshData m, Vector3 p, float half, float height)
     {
         Vector3 up = Vector3.up * height;
-        Vector3 a = p + new Vector3(-half, 0f, -half), b = p + new Vector3(half, 0f, -half);
-        Vector3 c = p + new Vector3(half, 0f, half), d = p + new Vector3(-half, 0f, half);
+        Vector3 a = p + new Vector3(-half, 0f, -half * 0.6f), b = p + new Vector3(half, 0f, -half * 0.6f), c = p + new Vector3(0f, 0f, half);
         m.Quad(a, b, b + up, a + up, cTrunk, Vector3.back);
-        m.Quad(b, c, c + up, b + up, cTrunk, Vector3.right);
-        m.Quad(c, d, d + up, c + up, cTrunk, Vector3.forward);
-        m.Quad(d, a, a + up, d + up, cTrunk, Vector3.left);
+        m.Quad(b, c, c + up, b + up, cTrunk, new Vector3(1f, 0f, 1f));
+        m.Quad(c, a, a + up, c + up, cTrunk, new Vector3(-1f, 0f, 1f));
     }
 
     void AddPine(MeshData m, Vector3 p, float h, Color fol, float rot)
     {
         float trunkH = h * 0.28f;
         AddTrunk(m, p + Vector3.down * 0.2f, Mathf.Max(0.25f, h * 0.04f), trunkH + 0.2f);
-        const int sides = 5;
-        for (int L = 0; L < 3; L++)
+        const int sides = 4;
+        for (int L = 0; L < 2; L++)
         {
-            float baseY = p.y + trunkH + L * h * 0.22f;
-            float topY = baseY + h * (0.42f - 0.04f * L);
-            float r = h * 0.30f * (1f - 0.25f * L);
+            float baseY = p.y + trunkH + L * h * 0.28f;
+            float topY = baseY + h * (0.52f - 0.1f * L);
+            float r = h * 0.32f * (1f - 0.28f * L);
             Vector3 apex = new Vector3(p.x, topY, p.z);
             Vector3 axis = new Vector3(p.x, (baseY + topY) * 0.5f, p.z);
-            Color cc = Color.Lerp(fol, Color.white, 0.06f * L);
+            Color cc = Color.Lerp(fol, Color.white, 0.07f * L);
             for (int k = 0; k < sides; k++)
             {
                 float a0 = rot + k * 6.2832f / sides, a1 = rot + (k + 1) * 6.2832f / sides;
@@ -748,52 +971,84 @@ public class TerrainGenerator : MonoBehaviour
         }
     }
 
-    // ------------------------------------------------------------ mesh và đoạn
-    MeshData DataFor(Dictionary<int, MeshData> d, int key)
+    // ------------------------------------------------------------ tạo object và mesh
+    int CreateObjects()
     {
-        MeshData m;
-        if (!d.TryGetValue(key, out m)) { m = new MeshData(); d[key] = m; }
-        return m;
+        int count = 0;
+        bool assets = false;
+#if UNITY_EDITOR
+        assets = saveMeshesAsAssets;
+        if (assets) PrepareFolder();
+        if (assets) AssetDatabase.StartAssetEditing();
+        try
+        {
+#endif
+            foreach (var kv in tiles)
+            {
+                TileData td = kv.Value;
+                if (td.terr.v.Count == 0 && td.treesM.v.Count == 0 && td.water.v.Count == 0) continue;
+                GameObject tg = new GameObject("TerrainTile_" + td.tx + "_" + td.tz);
+                tg.transform.SetParent(root, false);
+                tg.AddComponent<TerrainChunk>();
+                string tag = td.tx.ToString().Replace('-', 'n') + "_" + td.tz.ToString().Replace('-', 'n');
+                AddPart(tg.transform, "Terrain", "T_" + tag + "_Terrain", td.terr, terrainMaterial);
+                AddPart(tg.transform, "Trees", "T_" + tag + "_Trees", td.treesM, terrainMaterial);
+                AddPart(tg.transform, "Water", "T_" + tag + "_Water", td.water, waterMaterial != null ? waterMaterial : terrainMaterial);
+                count++;
+            }
+#if UNITY_EDITOR
+        }
+        finally { if (assets) AssetDatabase.StopAssetEditing(); }
+        if (assets) AssetDatabase.SaveAssets();
+#endif
+        return count;
     }
 
-    Transform Chunk(int ci)
+#if UNITY_EDITOR
+    static void PrepareFolder()
     {
-        Transform t;
-        if (chunks.TryGetValue(ci, out t)) return t;
-        GameObject go = new GameObject("TerrainChunk_" + ci);
-        go.transform.SetParent(root, false);
-        TerrainChunk tc = go.AddComponent<TerrainChunk>();
-        tc.startDist = ci * chunkLength;
-        tc.endDist = (ci + 1) * chunkLength;
-        chunks[ci] = go.transform;
-        return go.transform;
+        if (!AssetDatabase.IsValidFolder("Assets/Art")) AssetDatabase.CreateFolder("Assets", "Art");
+        if (!AssetDatabase.IsValidFolder(MeshFolder)) AssetDatabase.CreateFolder("Assets/Art", "TerrainMeshes");
     }
+#endif
 
-    void CreateMeshObject(Transform parent, string name, MeshData d, Material mat)
+    void AddPart(Transform parent, string objName, string meshName, MeshData d, Material mat)
     {
         if (d.v.Count == 0) return;
-        GameObject go = new GameObject(name);
+        GameObject go = new GameObject(objName);
         go.transform.SetParent(parent, false);
-        Vector3[] local = new Vector3[d.v.Count];
-        Color[] cols = new Color[d.c.Count];
-        for (int i = 0; i < local.Length; i++)
+        AttachMesh(go, meshName, d, mat);
+    }
+
+    void AttachMesh(GameObject go, string meshName, MeshData d, Material mat)
+    {
+        int vc = d.v.Count;
+        Vector3[] local = new Vector3[vc];
+        Color32[] cols = new Color32[vc];
+        for (int i = 0; i < vc; i++)
         {
             local[i] = transform.InverseTransformPoint(d.v[i]);
-            cols[i] = colorsToLinear ? d.c[i].linear : d.c[i];
+            Color c = d.c[i];
+            cols[i] = colorsToLinear ? (Color32)c.linear : (Color32)c;
         }
-        Mesh mesh = new Mesh { name = "TerrainGen_" + name, indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+        Mesh mesh = new Mesh();
+        mesh.name = "TerrainGen_" + meshName;
+        if (vc > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
         mesh.vertices = local;
-        mesh.colors = cols;
+        mesh.colors32 = cols;
         mesh.triangles = d.t.ToArray();
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
+#if UNITY_EDITOR
+        if (saveMeshesAsAssets) AssetDatabase.CreateAsset(mesh, MeshFolder + "/" + mesh.name + ".asset");
+#endif
         go.AddComponent<MeshFilter>().sharedMesh = mesh;
         MeshRenderer mr = go.AddComponent<MeshRenderer>();
         mr.sharedMaterial = mat;
         mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         mr.receiveShadows = false;
 #if UNITY_EDITOR
-        if (batchingStatic) UnityEditor.GameObjectUtility.SetStaticEditorFlags(go, UnityEditor.StaticEditorFlags.BatchingStatic);
+        if (batchingStatic) GameObjectUtility.SetStaticEditorFlags(go, StaticEditorFlags.BatchingStatic);
 #endif
     }
 }
