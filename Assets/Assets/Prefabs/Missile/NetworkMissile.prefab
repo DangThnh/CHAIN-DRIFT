@@ -216,6 +216,8 @@ MonoBehaviour:
   visualTime: 0.5
   missileVisual: {fileID: 6734331665348695123}
   explosionVisual: {fileID: 2900054273403411844}
+  showLegacyExplosionSphere: 0
+  explosionFxScale: 1
 --- !u!1 &6734331665348695123
 GameObject:
   m_ObjectHideFlags: 0

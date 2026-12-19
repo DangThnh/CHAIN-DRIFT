@@ -1520,6 +1520,22 @@ MonoBehaviour:
   boostDebugLog: 1
   _DriftCharge: 0
   driftMinSteer: 0.1
+  gunRecoilDistance: 0.28
+  gunRecoilRecover: 18
+  shooterShake: 0.07
+  deathExplosionScale: 1.6
+  _DrillContact:
+    RawValue: 0
+  impactVfxMinSpeed: 8
+  impactVfxMaxSpeed: 25
+  impactVfxCooldown: 0.2
+  crashDamage: 10
+  crashMinSpeedKmh: 15
+  crashDamageCooldown: 0.6
+  crashFlashSeconds: 0.5
+  crashSlowSeconds: 1
+  crashSlowSpeedFactor: 0.65
+  crashSlowResponse: 8
   crosshairUI: {fileID: 4902179841844739271}
   gunTurretObj: {fileID: 7611702678249049980}
   gunFirePoint: {fileID: 3329362803543722483}
@@ -1572,7 +1588,7 @@ MonoBehaviour:
   _CurrentHealth: 0
   _IsDead:
     RawValue: 0
-  respawnDelay: 2
+  respawnDelay: 3.5
   guardianCargoRadius: 3
   guardianArmorRadius: 6
   guardianArmorLookahead: 25
@@ -1679,6 +1695,8 @@ MonoBehaviour:
   impactSideOffset: 0.1
   impactBackOffset: 0.35
   impactUpOffset: 0.3
+  collisionSize: {x: 1.6, y: 3.2}
+  collisionLifetime: 0.25
   steppedMotion: 1
 --- !u!1 &6950972757797226424
 GameObject:

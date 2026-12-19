@@ -44,11 +44,29 @@ public class CarCameraController : MonoBehaviour
 
     [Header("Damping")]
     public float verticalDamp = 10f;
-
     private Camera mainCam;
     private float smoothedY;
     private float currentSwingAngle = 0f;
     private float smoothedSpeed = 0f;
+
+    [Header("Rung camera")]
+    public float shakeDecay = 1.8f;
+    public float shakeFrequency = 22f;
+    public float maxShakeOffset = 0.45f;
+    public float maxShakeRoll = 3.5f;
+
+    [Header("Camera điện ảnh khi xe nổ")]
+    public bool cinematicOnDeath = true;
+    public float deathCamHeight = 24f;
+    public float deathCamDistance = 22f;
+    public float deathCamOrbitSpeed = 14f;
+    public float deathCamBlend = 3.5f;
+    public float returnBlendTime = 0.6f;
+
+    private bool deathCamActive;
+    private Vector3 deathPoint, cinPos;
+    private float deathAngle, returnBlend;
+    private Quaternion cinRot;
 
     void Start()
     {
@@ -152,6 +170,32 @@ public class CarCameraController : MonoBehaviour
 
         if (!carTarget || !carRb) return;
 
+        bool dead = cinematicOnDeath && !isSpectating && carNetworkCtrl != null && carNetworkCtrl.IsReady && carNetworkCtrl.IsDead;
+        if (dead)
+        {
+            if (!deathCamActive)
+            {
+                deathCamActive = true;
+                deathPoint = carTarget.position;
+                deathAngle = transform.eulerAngles.y;
+            }
+            deathAngle += deathCamOrbitSpeed * Time.deltaTime;
+            Quaternion orbit = Quaternion.Euler(0f, deathAngle, 0f);
+            Vector3 targetPos = deathPoint + orbit * (Vector3.back * deathCamDistance) + Vector3.up * deathCamHeight;
+            float kb = 1f - Mathf.Exp(-deathCamBlend * Time.deltaTime);
+            transform.position = Vector3.Lerp(transform.position, targetPos, kb);
+            Vector3 lookDir = (deathPoint + Vector3.up * 1.5f) - transform.position;
+            if (lookDir.sqrMagnitude > 0.01f)
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(lookDir, Vector3.up), kb);
+            if (mainCam != null) mainCam.fieldOfView = Mathf.Lerp(mainCam.fieldOfView, minFOV, kb);
+            cinPos = transform.position;
+            cinRot = transform.rotation;
+            returnBlend = returnBlendTime;
+            ApplyShake();
+            return;
+        }
+        deathCamActive = false;
+
         if (cameraViews != null && cameraViews.Length > 0)
         {
             currentTargetDistance = Mathf.Lerp(currentTargetDistance, cameraViews[currentViewIndex].distance, viewTransitionSpeed * Time.deltaTime);
@@ -212,10 +256,21 @@ public class CarCameraController : MonoBehaviour
             currentMousePan = carTarget.eulerAngles.y;
         }
 
+        if (returnBlend > 0f)
+        {
+            returnBlend -= Time.deltaTime;
+            float f = Mathf.Clamp01(returnBlend / Mathf.Max(0.05f, returnBlendTime));
+            f = f * f * (3f - 2f * f);
+            transform.position = Vector3.Lerp(transform.position, cinPos, f);
+            transform.rotation = Quaternion.Slerp(transform.rotation, cinRot, f);
+        }
+
         if (mainCam != null)
         {
             mainCam.fieldOfView = Mathf.Lerp(minFOV, maxFOV, speedRatio);
         }
+
+        ApplyShake();
     }
 
     void ReleaseTarget()
@@ -223,5 +278,17 @@ public class CarCameraController : MonoBehaviour
         carTarget = null;
         carRb = null;
         carNetworkCtrl = null;
+    }
+
+    void ApplyShake()
+    {
+        CameraShake.Trauma = Mathf.Max(0f, CameraShake.Trauma - shakeDecay * Time.deltaTime);
+        if (CameraShake.Trauma <= 0.001f) return;
+        float s = CameraShake.Trauma * CameraShake.Trauma;
+        float t = Time.time * shakeFrequency;
+        Vector3 off = new Vector3(Mathf.PerlinNoise(t, 0.3f) - 0.5f, Mathf.PerlinNoise(t, 7.7f) - 0.5f, 0f) * (2f * maxShakeOffset * s);
+        float roll = (Mathf.PerlinNoise(t, 13.1f) - 0.5f) * 2f * maxShakeRoll * s;
+        transform.position += transform.rotation * off;
+        transform.rotation *= Quaternion.Euler(0f, 0f, roll);
     }
 }

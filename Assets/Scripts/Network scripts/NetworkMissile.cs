@@ -33,6 +33,10 @@ public class NetworkMissile : NetworkBehaviour
     [Networked] private NetworkBool Exploded { get; set; }
     [Networked] private TickTimer DespawnTimer { get; set; }
 
+    public bool showLegacyExplosionSphere = false;   // quả cầu nổ cũ; hiệu ứng mới thay thế nó
+    public float explosionFxScale = 1f;
+    bool fxPlayed;
+
     private readonly Collider[] hits = new Collider[32];
     private readonly HashSet<Component> handled = new HashSet<Component>();
     // Gọi trong onBeforeSpawned (chỉ server)
@@ -130,6 +134,17 @@ public class NetworkMissile : NetworkBehaviour
     public override void Render()
     {
         if (missileVisual != null && missileVisual.activeSelf == Exploded) missileVisual.SetActive(!Exploded);
-        if (explosionVisual != null && explosionVisual.activeSelf != Exploded) explosionVisual.SetActive(Exploded);
+        if (explosionVisual != null)
+        {
+            bool show = Exploded && showLegacyExplosionSphere;
+            if (explosionVisual.activeSelf != show) explosionVisual.SetActive(show);
+        }
+        if (!Exploded) CombatVFX.Trail(transform.position);
+        if (Exploded && !fxPlayed)
+        {
+            fxPlayed = true;
+            CombatVFX.Explosion(transform.position, Mathf.Max(0.3f, explosionRadius / 9f) * explosionFxScale);
+        }
+        else if (!Exploded) fxPlayed = false;
     }
 }

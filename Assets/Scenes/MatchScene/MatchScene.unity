@@ -109264,6 +109264,7 @@ GameObject:
   - component: {fileID: 420486037}
   - component: {fileID: 420486036}
   - component: {fileID: 420486035}
+  - component: {fileID: 420486044}
   m_Layer: 0
   m_Name: MATCH_MANAGER
   m_TagString: Untagged
@@ -109416,6 +109417,29 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &420486044
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 420486034}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e76b0bab515039a44b2113bfd409b3dd, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CombatVFX
+  toonMaterial: {fileID: 2100000, guid: 560ebeddaed1d264b80179c527aeefed, type: 2}
+  effectDistance: 220
+  intensity: 1
+  steppedMotion: 1
+  flashColor: {r: 1, g: 0.92, b: 0.55, a: 1}
+  sparkColor: {r: 1, g: 0.72, b: 0.2, a: 1}
+  fireColor: {r: 1, g: 0.55, b: 0.12, a: 1}
+  fireShade: {r: 0.72, g: 0.16, b: 0.08, a: 1}
+  smokeColor: {r: 0.58, g: 0.58, b: 0.62, a: 1}
+  smokeShade: {r: 0.25, g: 0.25, b: 0.3, a: 1}
+  ringColor: {r: 1, g: 0.95, b: 0.8, a: 1}
 --- !u!1 &420747369
 GameObject:
   m_ObjectHideFlags: 0
@@ -152204,6 +152228,16 @@ MonoBehaviour:
   aimCameraHeight: 1.8
   aimCameraDistance: 4
   verticalDamp: 5
+  shakeDecay: 1.8
+  shakeFrequency: 22
+  maxShakeOffset: 0.45
+  maxShakeRoll: 3.5
+  cinematicOnDeath: 1
+  deathCamHeight: 24
+  deathCamDistance: 22
+  deathCamOrbitSpeed: 14
+  deathCamBlend: 3.5
+  returnBlendTime: 0.6
   isSpectating: 0
 --- !u!114 &576392975
 MonoBehaviour:
@@ -434420,6 +434454,16 @@ MonoBehaviour:
   aimCameraHeight: 1.8
   aimCameraDistance: 4
   verticalDamp: 5
+  shakeDecay: 1.8
+  shakeFrequency: 22
+  maxShakeOffset: 0.45
+  maxShakeRoll: 3.5
+  cinematicOnDeath: 1
+  deathCamHeight: 24
+  deathCamDistance: 22
+  deathCamOrbitSpeed: 14
+  deathCamBlend: 3.5
+  returnBlendTime: 0.6
   isSpectating: 0
 --- !u!4 &1668264859
 Transform:

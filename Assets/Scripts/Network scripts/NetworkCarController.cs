@@ -122,6 +122,18 @@ public class NetworkCarController : NetworkBehaviour
         isDrifting && Mathf.Abs(steerInput) >= driftMinSteer
         && groundedWheels > 0 && currentSpeedKmh >= driftMinSpeedKmh && !IsDead;
 
+    [Header("Hiệu ứng chiến đấu")]
+    public float gunRecoilDistance = 0.28f;
+    public float gunRecoilRecover = 18f;
+    public float shooterShake = 0.07f;
+    public float deathExplosionScale = 1.6f;
+
+    [Networked] public NetworkBool DrillContact { get; set; }
+
+    private float gunKick, drillSparkTimer, lastHp;
+    private Vector3 gunLastDir = Vector3.forward, gunBaseLocalPos;
+    private bool gunBaseSaved, hpTrackInit, deathFxPlayed;
+
     [Header("Va chạm")]
     public float impactVfxMinSpeed = 8f;      // m/s tương đối tối thiểu để hiện hiệu ứng (khoảng 29 km/h)
     public float impactVfxMaxSpeed = 25f;     // tốc độ ứng với hiệu ứng lớn nhất
@@ -307,6 +319,8 @@ public class NetworkCarController : NetworkBehaviour
 
         tow = GetComponent<NetworkTowController>();
         driftSmoke = GetComponent<DriftSmoke>();
+
+        if (gunTurretObj != null) { gunBaseLocalPos = gunTurretObj.transform.localPosition; gunBaseSaved = true; }
     }
 
     void StatEnemyDamage(NetworkCarController victim, float dmg)
@@ -578,6 +592,7 @@ public class NetworkCarController : NetworkBehaviour
         nextImpactFxTime = Time.time + impactVfxCooldown;
         ContactPoint cp = c.GetContact(0);
         float k = Mathf.InverseLerp(impactVfxMinSpeed, impactVfxMaxSpeed, speed);
+        if (IsArmored || IsDrilling) k = Mathf.Max(k, 0.85f);
 
         if (server)
         {
@@ -588,21 +603,52 @@ public class NetworkCarController : NetworkBehaviour
             lastLocalFxTime = Time.time;
             var hub = DriftVFXHub.Instance;
             if (hub != null) hub.SpawnCollision(cp.point, cp.normal, k);
+            CombatVFX.Sparks(cp.point, cp.normal, Mathf.RoundToInt(Mathf.Lerp(4f, 14f, k)));
+            CameraShake.Impulse(cp.point, Mathf.Lerp(0.12f, 0.55f, k), 45f);
         }
     }
 
     [Rpc(RpcSources.StateAuthority, RpcTargets.All)]
     public void RPC_CollisionFx(Vector3 point, Vector3 normal, float intensity)
     {
-        // Chủ xe (không phải Host) đã tự vẽ lúc va chạm thì bỏ bản từ server
         if (HasInputAuthority && !Object.HasStateAuthority && Time.time - lastLocalFxTime < 0.5f) return;
         var hub = DriftVFXHub.Instance;
         if (hub != null) hub.SpawnCollision(point, normal, intensity);
+        CombatVFX.Sparks(point, normal, Mathf.RoundToInt(Mathf.Lerp(4f, 14f, intensity)));
+        CameraShake.Impulse(point, Mathf.Lerp(0.12f, 0.55f, intensity), 45f);
     }
+
     //Hàm vẽ
     public override void Render()
     {
         ApplyAliveState(!IsDead);
+
+        // --- Hiệu ứng chiến đấu (cục bộ) ---
+        if (HasInputAuthority && hpTrackInit && CurrentHealth < lastHp - 0.01f)
+            CameraShake.Add(Mathf.Clamp01(0.08f + (lastHp - CurrentHealth) / Mathf.Max(1f, maxHealth) * 2f));
+        lastHp = CurrentHealth;
+        hpTrackInit = true;
+
+        if (IsDead)
+        {
+            if (!deathFxPlayed)
+            {
+                deathFxPlayed = true;
+                CombatVFX.Explosion(transform.position + Vector3.up * 0.8f, deathExplosionScale);
+            }
+        }
+        else deathFxPlayed = false;
+
+        if (IsDrilling && DrillContact && !IsDead)
+        {
+            drillSparkTimer -= Time.deltaTime;
+            if (drillSparkTimer <= 0f)
+            {
+                drillSparkTimer = 0.05f;
+                CombatVFX.Sparks(transform.TransformPoint(drillTipLocalOffset), transform.forward, 4);
+                if (HasInputAuthority) CameraShake.Add(0.05f);
+            }
+        }
 
         // NetworkRigidbody tự động lo việc làm mượt vị trí xe thông qua cục Interpolation Target.
 
@@ -691,6 +737,14 @@ public class NetworkCarController : NetworkBehaviour
                     Quaternion targetRot = Quaternion.LookRotation(lookDir) * Quaternion.Euler(gunModelRotationOffset);
                     gunTurretObj.transform.rotation = Quaternion.Slerp(gunTurretObj.transform.rotation, targetRot, 20f * Time.deltaTime);
                 }
+            }
+
+            if (gunBaseSaved && showGun)
+            {
+                gunKick = Mathf.MoveTowards(gunKick, 0f, gunRecoilRecover * Time.deltaTime);
+                Transform gp = gunTurretObj.transform.parent;
+                Vector3 basePos = gp != null ? gp.TransformPoint(gunBaseLocalPos) : gunBaseLocalPos;
+                gunTurretObj.transform.position = basePos - gunLastDir * (gunKick * gunRecoilDistance);
             }
 
             if (crosshairUI != null) crosshairUI.SetActive(showGun && HasInputAuthority);
@@ -1188,11 +1242,16 @@ public class NetworkCarController : NetworkBehaviour
         // để đạn không bao giờ va chạm vào chính chiếc xe của mình!
         Vector3 rayStart = firePos + (direction * 2.0f);
 
+        Vector3 endPt = firePos + direction * 150f; byte kind = 0;
+
         // Quét một ống trụ bán kính 0.8m quét TẤT CẢ MỌI LAYER (Mask = -1)
         if (Physics.SphereCast(rayStart, 0.8f, direction, out RaycastHit hit, 200f, -1))
         {
             // IN LOG KIỂM TRA ĐẠN CHẠM VÀO ĐÂU
             Debug.Log($"<color=white>[HITSCAN] Đạn vừa va chạm vào: <b>{hit.collider.name}</b> (Tag: {hit.collider.tag})</color>");
+
+            if (hit.distance > 0.01f) endPt = hit.point;
+            kind = (hit.collider.GetComponentInParent<NetworkCarController>() != null || hit.collider.GetComponentInParent<CargoManager>() != null) ? (byte)1 : (byte)2;
 
             // 1. Kiểm tra trúng Khối hàng Cargo
             CargoManager cargo = hit.collider.GetComponentInParent<CargoManager>();
@@ -1232,26 +1291,29 @@ public class NetworkCarController : NetworkBehaviour
             Debug.Log("<color=gray>[HITSCAN] Đạn bắn trượt vào không khí!</color>");
         }
 
-        RPC_DrawTracer(firePos, firePos + (direction * 150f));
+        RPC_DrawTracer(firePos, endPt, kind);
     }
 
     [Rpc(RpcSources.StateAuthority, RpcTargets.All)]
-    public void RPC_DrawTracer(Vector3 startPoint, Vector3 endPoint)
+    public void RPC_DrawTracer(Vector3 startPoint, Vector3 endPoint, byte kind)
     {
-        Debug.Log($"[TRACER] 4. enabled={bulletTracer.enabled} | width={bulletTracer.widthMultiplier} | count={bulletTracer.positionCount} | start={startPoint} | end={endPoint} | cam={(Camera.main != null ? Camera.main.transform.position.ToString() : "NULL")}");
-
-        Debug.Log($"[TRACER] 3. Nhận DrawTracer trên {(Runner.IsServer ? "HOST" : "CLIENT")} | " +
-          $"lr={(bulletTracer != null)} | worldSpace={(bulletTracer != null && bulletTracer.useWorldSpace)} | " +
-          $"shader={(bulletTracer != null && bulletTracer.sharedMaterial != null ? bulletTracer.sharedMaterial.shader.name : "NULL")}");
-
-        // Hàm này chạy trên TẤT CẢ các máy (Host và Client)
         if (bulletTracer != null)
         {
             bulletTracer.enabled = true;
             bulletTracer.SetPosition(0, startPoint);
             bulletTracer.SetPosition(1, endPoint);
-            tracerTimer = tracerDisplayTime; // Bật đồng hồ chớp tắt
+            tracerTimer = tracerDisplayTime;
         }
+        Vector3 dir = endPoint - startPoint;
+        float dist = dir.magnitude;
+        if (dist > 0.01f) dir /= dist; else dir = Vector3.forward;
+
+        gunKick = 1f;
+        gunLastDir = dir;
+        CombatVFX.Muzzle(startPoint, dir);
+        CombatVFX.Tracer(startPoint, endPoint);
+        if (kind != 0) CombatVFX.Hit(endPoint, -dir, kind == 1);
+        if (HasInputAuthority) CameraShake.Add(shooterShake);
     }
 
     // CƠ CHẾ KHOAN
@@ -1273,6 +1335,8 @@ public class NetworkCarController : NetworkBehaviour
             if (drillHits[i].GetComponentInParent<CargoManager>() != null) { cargoTouched = true; break; }
 
         drillAlreadyHit.Clear();
+        bool anyHit = false;
+
         for (int i = 0; i < n; i++)
         {
             Collider c = drillHits[i];
@@ -1284,6 +1348,7 @@ public class NetworkCarController : NetworkBehaviour
                 if (drillAlreadyHit.Add(car))
                 {
                     car.RPC_TakeDamage(dmg);
+                    anyHit = true;
                     StatEnemyDamage(car, dmg);
                     if (!cargoTouched)
                         CreditGuardianIfShielding(car, tip, transform.forward, 0f,
@@ -1296,9 +1361,11 @@ public class NetworkCarController : NetworkBehaviour
             if (cargo != null && MyTeam == PlayerTeam.Hunter && drillAlreadyHit.Add(cargo))
             {
                 cargo.RPC_TakeDamage(dmg);
+                anyHit = true;
                 StatCargoDamage(dmg);
             }
         }
+        DrillContact = anyHit;
     }
 
     //Các hàm bắn tên lửa
