@@ -78,6 +78,13 @@ public class CityGenerator : MonoBehaviour
     [Range(0f, 1f)] public float roofChance = 0.7f;
     public float roofFit = 1f;
 
+    [Header("Biển quảng cáo gắn vào tường thật (bỏ qua ống nước, cục nóng nhô ra)")]
+    public float signEmbed = 1f;                  // biển chìm vào tường bấy nhiêu mét
+    public float signMinProtrusion = 0.3f;        // phần biển nhô ra khỏi tường tối thiểu (m)
+    [Range(0.05f, 1f)] public float wallAreaFraction = 0.25f;   // tường chính = mặt ngoài cùng có diện tích >= tỉ lệ này so với mặt lớn nhất
+    public float wallBin = 0.1f;
+    readonly Dictionary<HouseModule, WallPlanes> wallCache = new Dictionary<HouseModule, WallPlanes>();
+
     [Header("Ảnh bìa (backdrop) nhiều lớp song song với đường")]
     public bool buildBackdrop = true;
     public int backdropLayers = 4;
@@ -171,6 +178,7 @@ public class CityGenerator : MonoBehaviour
         if (track == null || track.waypointsParent == null) { Debug.LogError("[City] Cần gán Track (TrackMeshBuilder)."); return; }
         if (zones == null || zones.Length == 0) { Debug.LogError("[City] Chưa khai báo vùng thành phố."); return; }
         metrics.Clear();
+        wallCache.Clear();
         if (PickW(houses, WHouse) == null) { Debug.LogError("[City] Chưa có module nhà hợp lệ (cần gán prefab có mesh)."); return; }
         if (!BuildCache()) { Debug.LogError("[City] Track quá ngắn hoặc chưa có waypoint."); return; }
 
@@ -938,34 +946,39 @@ public class CityGenerator : MonoBehaviour
         if (p.height < signMinBuildingHeight) return;
         Vector3 right = Vector3.Cross(Vector3.up, p.fwd);
         Vector3 baseCenter = p.pos - Vector3.up * baseSink;
+        WallPlanes wp = WallsOf(p.def);
 
         for (int f = 0; f < 4; f++)
         {
             Vector3 outw, lat;
             float fw, plane;
-            if (f == 0) { outw = p.fwd; lat = right; fw = p.w; plane = p.d * 0.5f; }
-            else if (f == 1) { outw = right; lat = p.fwd; fw = p.d; plane = p.w * 0.5f; }
-            else if (f == 2) { outw = -right; lat = p.fwd; fw = p.d; plane = p.w * 0.5f; }
-            else { if (!signOnBack) continue; outw = -p.fwd; lat = right; fw = p.w; plane = p.d * 0.5f; }
+            if (f == 0) { outw = p.fwd; lat = right; fw = p.w; plane = wp.valid ? wp.front : p.d * 0.5f; }
+            else if (f == 1) { outw = right; lat = p.fwd; fw = p.d; plane = wp.valid ? wp.right : p.w * 0.5f; }
+            else if (f == 2) { outw = -right; lat = p.fwd; fw = p.d; plane = wp.valid ? wp.left : p.w * 0.5f; }
+            else { if (!signOnBack) continue; outw = -p.fwd; lat = right; fw = p.w; plane = wp.valid ? wp.back : p.d * 0.5f; }
 
             if (rnd.NextDouble() > signChance) continue;
-            Vector3 mid = baseCenter + outw * plane;
-            if (BlockedAt(p, mid + outw * signMinGap)) continue;
+            Vector3 mid = baseCenter + outw * plane;                 // điểm giữa mặt TƯỜNG CHÍNH
+            if (BlockedAt(p, mid + outw * signMinGap)) continue;     // mặt tiếp xúc hoặc bị chắn
 
             SignModule sg = PickW(signs, WSign);
             if (sg == null) return;
             ModuleMetrics sm = Metrics(sg.prefab);
             bool outZ = signOutwardAxis == LocalAxis.PlusZ || signOutwardAxis == LocalAxis.MinusZ;
             float sW = outZ ? sm.size.x : sm.size.z;
+            float signDepth = outZ ? sm.size.z : sm.size.x;
             if (sW > fw * 0.9f) continue;
             float lo = signMinHeightAboveGround, hi = p.height - sm.size.y - 0.3f;
             if (hi < lo) continue;
+
+            // chìm vào tường nhưng luôn nhô ra tối thiểu signMinProtrusion
+            float embed = Mathf.Clamp(signEmbed, 0f, Mathf.Max(0f, signDepth - signMinProtrusion));
 
             float y0 = Mathf.Lerp(lo, hi, (float)rnd.NextDouble());
             float lateral = ((float)rnd.NextDouble() * 2f - 1f) * (fw - sW) * 0.4f;
             Quaternion rot = Quaternion.LookRotation(outw, Vector3.up) * CityUtil.AxisFix(signOutwardAxis);
             Vector3 anchor = CityUtil.WallAnchor(sm, signOutwardAxis);
-            Vector3 target = mid - outw * signInset + lat * lateral + Vector3.up * (y0 + sm.size.y * 0.5f);
+            Vector3 target = mid - outw * embed + lat * lateral + Vector3.up * (y0 + sm.size.y * 0.5f);
             Vector3 pos = CityUtil.PosFor(anchor, target, rot, Vector3.one);
             CityUtil.Spawn(sg.prefab, parent, pos, rot, sg.prefab.transform.localScale, stripColliders, batchingStatic);
             statSign++; statTris += sm.triangles;
@@ -1230,4 +1243,36 @@ public class CityGenerator : MonoBehaviour
         UnityEditor.GameObjectUtility.SetStaticEditorFlags(go, UnityEditor.StaticEditorFlags.BatchingStatic);
 #endif
     }
+
+    WallPlanes WallsOf(HouseModule def)
+    {
+        WallPlanes wp;
+        if (wallCache.TryGetValue(def, out wp)) return wp;
+        wp = CityUtil.MeasureWalls(def.prefab, def.frontAxis, Metrics(def.prefab), wallAreaFraction, wallBin);
+        wallCache[def] = wp;
+        return wp;
+    }
+
+    [ContextMenu("Đo tường module nhà")]
+    public void MeasureWallsReport()
+    {
+        metrics.Clear();
+        wallCache.Clear();
+        if (houses == null) return;
+        foreach (HouseModule h in houses)
+        {
+            if (h == null || h.prefab == null) continue;
+            ModuleMetrics m = Metrics(h.prefab);
+            if (!m.valid) continue;
+            float w, d;
+            Footprint(h, m, out w, out d);
+            WallPlanes wp = WallsOf(h);
+            if (!wp.valid) { Debug.LogWarning("[City] " + h.label + ": không đo được tường thật, dùng khung bao."); continue; }
+            Debug.Log("[City] " + h.label + ": khung bao rộng " + w.ToString("0.0") + " x sâu " + d.ToString("0.0")
+                      + " | tường chính cách tâm: trước " + wp.front.ToString("0.00") + " (khung bao " + (d * 0.5f).ToString("0.00")
+                      + "), sau " + wp.back.ToString("0.00") + ", phải " + wp.right.ToString("0.00")
+                      + " (khung bao " + (w * 0.5f).ToString("0.00") + "), trái " + wp.left.ToString("0.00"));
+        }
+    }
+
 }

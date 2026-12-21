@@ -1,4 +1,5 @@
 using UnityEngine;
+using System.Collections.Generic;
 
 public enum LocalAxis { PlusZ, MinusZ, PlusX, MinusX }
 
@@ -49,6 +50,13 @@ public struct ModuleMetrics
     public bool valid;
     public Vector3 min, max, center, size;
     public int triangles;
+}
+
+// Khoảng cách từ tâm khung bao (theo mặt bằng) tới mặt phẳng TƯỜNG CHÍNH ở bốn hướng, tính theo hệ "mặt tiền".
+public struct WallPlanes
+{
+    public bool valid;
+    public float front, back, right, left;
 }
 
 public struct Box2
@@ -191,5 +199,101 @@ public static class CityUtil
         float dx = Mathf.Max(Mathf.Abs(Vector2.Dot(l, b.ax)) - b.hx, 0f);
         float dy = Mathf.Max(Mathf.Abs(Vector2.Dot(l, b.ay)) - b.hy, 0f);
         return Mathf.Sqrt(dx * dx + dy * dy);
+    }
+    // Tìm mặt phẳng tường chính của module nhà, bỏ qua các chi tiết nhô ra nhỏ (ống nước, cục nóng...).
+    public static WallPlanes MeasureWalls(GameObject prefab, LocalAxis frontAxis, ModuleMetrics m, float areaFraction, float bin)
+    {
+        WallPlanes res = new WallPlanes();
+        if (prefab == null || !m.valid) return res;
+        bin = Mathf.Max(0.02f, bin);
+        Quaternion fix = AxisFix(frontAxis);
+        Vector3 c = fix * m.center;                 // tâm khung bao trong hệ mặt tiền (+Z = ra đường, +X = bên phải)
+
+        GameObject inst = Object.Instantiate(prefab);
+        inst.transform.SetPositionAndRotation(Vector3.zero, prefab.transform.rotation);
+
+        var cen = new List<Vector3>();
+        var nor = new List<Vector3>();
+        var area = new List<float>();
+        bool unreadable = false;
+        float minX = float.MaxValue, maxX = float.MinValue, minZ = float.MaxValue, maxZ = float.MinValue;
+
+        foreach (MeshFilter mf in inst.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Mesh mesh = mf.sharedMesh;
+            if (mesh == null) continue;
+            if (!mesh.isReadable) { unreadable = true; continue; }
+            Vector3[] vs = mesh.vertices;
+            int[] ts = mesh.triangles;
+            Matrix4x4 mtx = mf.transform.localToWorldMatrix;
+            Vector3[] w = new Vector3[vs.Length];
+            for (int i = 0; i < vs.Length; i++)
+            {
+                w[i] = fix * mtx.MultiplyPoint3x4(vs[i]);
+                minX = Mathf.Min(minX, w[i].x); maxX = Mathf.Max(maxX, w[i].x);
+                minZ = Mathf.Min(minZ, w[i].z); maxZ = Mathf.Max(maxZ, w[i].z);
+            }
+            for (int t = 0; t + 2 < ts.Length; t += 3)
+            {
+                Vector3 a = w[ts[t]], b = w[ts[t + 1]], d = w[ts[t + 2]];
+                Vector3 cr = Vector3.Cross(b - a, d - a);
+                float len = cr.magnitude;
+                if (len < 1e-8f) continue;
+                cen.Add((a + b + d) / 3f);
+                nor.Add(cr / len);
+                area.Add(len * 0.5f);
+            }
+        }
+        Object.DestroyImmediate(inst);
+
+        if (unreadable)
+            Debug.LogWarning("[City] Mesh của '" + prefab.name + "' chưa bật Read/Write nên không đo được tường thật, dùng khung bao. " +
+                             "Chọn file FBX, tab Model, bật Read/Write rồi Apply.");
+        if (cen.Count == 0) return res;
+
+        float zMaxP, zMinP, xMaxP, xMinP;
+        bool ok = WallPlane(cen, nor, area, true, true, minZ, maxZ, bin, areaFraction, out zMaxP);
+        ok &= WallPlane(cen, nor, area, true, false, minZ, maxZ, bin, areaFraction, out zMinP);
+        ok &= WallPlane(cen, nor, area, false, true, minX, maxX, bin, areaFraction, out xMaxP);
+        ok &= WallPlane(cen, nor, area, false, false, minX, maxX, bin, areaFraction, out xMinP);
+        if (!ok) return res;
+
+        res.valid = true;
+        res.front = Mathf.Max(0.1f, zMaxP - c.z);
+        res.back = Mathf.Max(0.1f, c.z - zMinP);
+        res.right = Mathf.Max(0.1f, xMaxP - c.x);
+        res.left = Mathf.Max(0.1f, c.x - xMinP);
+        return res;
+    }
+
+    static bool WallPlane(List<Vector3> cen, List<Vector3> nor, List<float> area, bool alongZ, bool positive,
+                          float lo, float hi, float bin, float frac, out float plane)
+    {
+        plane = positive ? hi : lo;
+        int nb = Mathf.Max(1, Mathf.CeilToInt((hi - lo) / bin) + 1);
+        float[] bins = new float[nb];
+        for (int i = 0; i < cen.Count; i++)
+        {
+            float al = alongZ ? Mathf.Abs(nor[i].z) : Mathf.Abs(nor[i].x);
+            if (al < 0.9f) continue;                                  // chỉ lấy mặt gần như thẳng đứng, hướng theo trục này
+            float coord = alongZ ? cen[i].z : cen[i].x;
+            int bi = Mathf.Clamp(Mathf.FloorToInt((coord - lo) / bin), 0, nb - 1);
+            bins[bi] += area[i];
+        }
+        float mx = 0f;
+        for (int b = 0; b < nb; b++) mx = Mathf.Max(mx, bins[b]);
+        if (mx <= 0f) return false;
+        float thr = mx * Mathf.Clamp(frac, 0.05f, 1f);
+        if (positive)
+        {
+            for (int b = nb - 1; b >= 0; b--)
+                if (bins[b] >= thr) { plane = lo + (b + 0.5f) * bin; return true; }
+        }
+        else
+        {
+            for (int b = 0; b < nb; b++)
+                if (bins[b] >= thr) { plane = lo + (b + 0.5f) * bin; return true; }
+        }
+        return false;
     }
 }

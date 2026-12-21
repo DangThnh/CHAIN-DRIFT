@@ -151,6 +151,17 @@ public class NetworkCarController : NetworkBehaviour
 
     private float nextImpactFxTime, nextCrashTime, lastLocalFxTime;
 
+    [Header("Bẫy (môi trường)")]
+    public float oilGrip = 0.06f;
+    public float padSpeedCapMul = 1.6f;      // gờ tăng tốc không đẩy xe vượt tốc độ tối đa nhân hệ số này
+    public float overspeedBleed = 12f;       // m/s² giảm tốc khi xe vượt tốc độ tối đa mà không có gờ
+
+    [Networked] private TickTimer PadBoostTimer { get; set; }
+    [Networked] private float PadBoostPower { get; set; }
+    [Networked] private TickTimer OilTimer { get; set; }
+
+    private float nextPadTime, padFxTimer;
+
     //POWER UP SUNG!!!
     [Header("Power-Ups: GUNS")]
     public GameObject crosshairUI; // Kéo cục Image Crosshair ngoài Canvas vào đây
@@ -476,6 +487,7 @@ public class NetworkCarController : NetworkBehaviour
             HandleSteering();
             HandleTraction();
             HandleWallRepel();
+            HandleBoostPad();
         }
 
         // ========================================================
@@ -541,7 +553,7 @@ public class NetworkCarController : NetworkBehaviour
     }
 
     // Server: xe vừa đâm xuyên một vật thể phá được (DestructibleObject gọi)
-    public void ServerOnBreakThrough(Vector3 point)
+    public void ServerOnBreakThrough(Vector3 point, float damageMul = 1f, float slowMul = 1f)
     {
         if (!Object.HasStateAuthority || !IsReady || IsDead || rb == null) return;
 
@@ -552,8 +564,8 @@ public class NetworkCarController : NetworkBehaviour
         {
             nextCrashTime = Time.time + crashDamageCooldown;
             HitFlashTimer = TickTimer.CreateFromSeconds(Runner, crashFlashSeconds);
-            ImpactSlowTimer = TickTimer.CreateFromSeconds(Runner, crashSlowSeconds);
-            RPC_TakeDamage(crashDamage);
+            ImpactSlowTimer = TickTimer.CreateFromSeconds(Runner, crashSlowSeconds * slowMul);
+            RPC_TakeDamage(crashDamage * damageMul);
         }
 
         if (speed >= impactVfxMinSpeed && Time.time >= nextImpactFxTime)
@@ -647,6 +659,17 @@ public class NetworkCarController : NetworkBehaviour
                 drillSparkTimer = 0.05f;
                 CombatVFX.Sparks(transform.TransformPoint(drillTipLocalOffset), transform.forward, 4);
                 if (HasInputAuthority) CameraShake.Add(0.05f);
+            }
+        }
+
+        if (!IsDead && (PadBoostTimer.RemainingTime(Runner) ?? 0f) > 0f)
+        {
+            padFxTimer -= Time.deltaTime;
+            if (padFxTimer <= 0f)
+            {
+                padFxTimer = 0.04f;
+                CombatVFX.Sparks(transform.TransformPoint(0f, 0.4f, -2f), -transform.forward, 3);
+                if (HasInputAuthority) CameraShake.Add(0.025f);
             }
         }
 
@@ -825,10 +848,12 @@ public class NetworkCarController : NetworkBehaviour
         rb.AddRelativeTorque(Vector3.up * steerInput * turnStrength * directionMultiplier * speedMultiplier, ForceMode.Acceleration);
     }
 
+    //ma sát đường
     void HandleTraction()
     {
         Vector3 localVelocity = transform.InverseTransformDirection(rb.linearVelocity);
         float currentGrip = isDrifting ? driftGrip : normalGrip;
+        if (IsOiled) currentGrip = Mathf.Min(currentGrip, oilGrip);
         Vector3 antiDriftForce = -transform.right * localVelocity.x * currentGrip * (rb.mass * 2f);
         rb.AddForce(antiDriftForce, ForceMode.Force);
     }
@@ -1145,6 +1170,8 @@ public class NetworkCarController : NetworkBehaviour
 
         ClearAllPowerUps();
         DriftCharge = 0f;
+        PadBoostTimer = default;
+        OilTimer = default;
         HitFlashTimer = default;
         ImpactSlowTimer = default;
 
@@ -1424,11 +1451,47 @@ public class NetworkCarController : NetworkBehaviour
         }
     }
 
+
     // Vẽ vùng chạm khi chọn xe trong Scene/Game view lúc chạy, để chỉnh drillTipLocalOffset
     void OnDrawGizmosSelected()
     {
         Gizmos.color = Color.yellow;
         Gizmos.DrawWireSphere(transform.TransformPoint(drillTipLocalOffset), drillRadius);
+    }
+
+    //Các hàm bẫy địa hình 
+
+    public bool IsOiled { get { return IsReady && (OilTimer.RemainingTime(Runner) ?? 0f) > 0f; } }
+
+    // Host: gờ tăng tốc gọi
+    public void ServerApplyBoostPad(float seconds, float accel)
+    {
+        if (!Object.HasStateAuthority || !IsReady || IsDead || Time.time < nextPadTime) return;
+        nextPadTime = Time.time + 0.5f;
+        PadBoostPower = accel;
+        PadBoostTimer = TickTimer.CreateFromSeconds(Runner, seconds);
+    }
+
+    // Host: vũng dầu gọi (mỗi bước vật lý khi xe còn trong vũng)
+    public void ServerSetOil(float seconds)
+    {
+        if (!Object.HasStateAuthority || !IsReady || IsDead) return;
+        if ((OilTimer.RemainingTime(Runner) ?? 0f) > seconds * 0.5f) return;   // tránh ghi mạng quá thường xuyên
+        OilTimer = TickTimer.CreateFromSeconds(Runner, seconds);
+    }
+
+    void HandleBoostPad()
+    {
+        float rem = PadBoostTimer.RemainingTime(Runner) ?? 0f;
+        if (rem > 0f)
+        {
+            if (currentSpeedKmh < maxSpeedKmh * padSpeedCapMul)
+                rb.AddForce(transform.forward * PadBoostPower, ForceMode.Acceleration);
+        }
+        else if (currentSpeedKmh > maxSpeedKmh * 1.02f)
+        {
+            rb.AddForce(-rb.linearVelocity.normalized * overspeedBleed, ForceMode.Acceleration);
+        }
     }
 
     public override void Despawned(NetworkRunner runner, bool hasState)

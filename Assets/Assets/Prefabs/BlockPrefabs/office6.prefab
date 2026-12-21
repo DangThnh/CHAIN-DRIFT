@@ -59,7 +59,7 @@ PrefabInstance:
     - target: {fileID: -7511558181221131132, guid: 2a0845a3796174a489ef177cb10c7649, type: 3}
       propertyPath: 'm_Materials.Array.data[2]'
       value: 
-      objectReference: {fileID: 2100000, guid: e462deffad28dd6489fe43cf7873acc6, type: 2}
+      objectReference: {fileID: 1860876461836240920, guid: d1e403fbfe5b49e4f9b3e2ec3a7ea448, type: 3}
     - target: {fileID: 919132149155446097, guid: 2a0845a3796174a489ef177cb10c7649, type: 3}
       propertyPath: m_Name
       value: office6

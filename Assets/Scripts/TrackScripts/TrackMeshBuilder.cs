@@ -2,7 +2,8 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // Công cụ Editor: dựng mặt đường và tường chắn từ các waypoint. Chuột phải vào tiêu đề component, chọn Build Track.
-// Đường chia thành đoạn ~200 m. Hỗ trợ NGHIÊNG mặt đường (bank): gắn TrackBankKey lên waypoint, và/hoặc bật Auto Bank.
+// Đường chia thành đoạn ~200 m. Có UV (texture trải ngang qua đường, lặp theo quãng đường).
+// Hỗ trợ NGHIÊNG mặt đường (bank): gắn TrackBankKey lên waypoint, và/hoặc bật Auto Bank.
 public class TrackMeshBuilder : MonoBehaviour
 {
     [Header("Input")]
@@ -13,23 +14,32 @@ public class TrackMeshBuilder : MonoBehaviour
     public float sampleSpacing = 4f;
     public Material roadMaterial;
 
+    [Header("Texture mặt đường (UV)")]
+    public bool autoTileFromTexture = true;   // độ dài một lần lặp = bề rộng đường x tỉ lệ ảnh (điểm ảnh vuông, không méo)
+    public float tileLength = 14f;            // dùng khi tắt auto: số mét dọc đường cho một lần lặp texture
+    public bool flipU = false;                // lật trái phải
+    public bool flipV = false;                // đảo chiều dọc
+    public bool rotate90 = false;             // bật nếu texture vẽ đường chạy theo chiều NGANG của ảnh
+    public Vector2 uvOffset = Vector2.zero;
+
     [Header("Walls")]
     public bool buildWalls = true;
     public float wallHeight = 2f;
     public float wallThickness = 0.8f;
     public Material wallMaterial;
     public PhysicsMaterial wallPhysicsMaterial;
+    public float wallTileLength = 6f;         // số mét cho một lần lặp texture trên tường
 
     [Header("Chia đoạn")]
     public int samplesPerChunk = 50;
 
     [Header("Nghiêng mặt đường (bank)")]
     public bool useBank = true;
-    public float maxBank = 25f;               // giới hạn tuyệt đối (độ). Nên bắt đầu thử dưới 10
-    public bool autoBank = false;             // tự nghiêng theo bán kính cua (cộng với TrackBankKey)
-    public float autoBankMax = 8f;            // góc tối đa (độ)
-    public float autoBankRadiusFull = 40f;    // cua có bán kính <= giá trị này thì nghiêng tối đa (m)
-    public float autoBankRadiusZero = 200f;   // cua có bán kính >= giá trị này thì không nghiêng (m)
+    public float maxBank = 25f;
+    public bool autoBank = false;
+    public float autoBankMax = 8f;
+    public float autoBankRadiusFull = 40f;
+    public float autoBankRadiusZero = 200f;
 
     [Header("Layer")]
     public string drivableLayerName = "Drivable";
@@ -38,19 +48,34 @@ public class TrackMeshBuilder : MonoBehaviour
     class MeshData
     {
         public List<Vector3> verts = new List<Vector3>();
+        public List<Vector2> uvs = new List<Vector2>();
         public List<int> tris = new List<int>();
 
-        public void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 outward)
+        public void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 outward,
+                            Vector2 ua, Vector2 ub, Vector2 uc, Vector2 ud)
         {
             if (Vector3.Dot(Vector3.Cross(b - a, c - a), outward) < 0f)
             {
                 Vector3 t = b; b = d; d = t;
+                Vector2 tu = ub; ub = ud; ud = tu;
             }
             int i = verts.Count;
             verts.Add(a); verts.Add(b); verts.Add(c); verts.Add(d);
+            uvs.Add(ua); uvs.Add(ub); uvs.Add(uc); uvs.Add(ud);
             tris.Add(i); tris.Add(i + 1); tris.Add(i + 2);
             tris.Add(i); tris.Add(i + 2); tris.Add(i + 3);
         }
+    }
+
+    float ResolveTileLength()
+    {
+        if (autoTileFromTexture && roadMaterial != null)
+        {
+            Texture t = roadMaterial.HasProperty("_BaseMap") ? roadMaterial.GetTexture("_BaseMap") : roadMaterial.mainTexture;
+            if (t != null && t.width > 0 && t.height > 0)
+                return rotate90 ? roadWidth * t.width / t.height : roadWidth * t.height / t.width;
+        }
+        return Mathf.Max(1f, tileLength);
     }
 
     [ContextMenu("Build Track")]
@@ -78,6 +103,9 @@ public class TrackMeshBuilder : MonoBehaviour
         float[] bank = ComputeBanks();
         if (bank.Length != n) bank = new float[n];
 
+        float[] cum = new float[n];
+        for (int i = 1; i < n; i++) cum[i] = cum[i - 1] + Vector3.Distance(pts[i - 1], pts[i]);
+
         Vector3[] rights = new Vector3[n];
         float[] cosB = new float[n], sinB = new float[n];
         float maxAbs = 0f;
@@ -96,6 +124,17 @@ public class TrackMeshBuilder : MonoBehaviour
         // Độ lệch ngang o (dương = bên phải) trên mặt cắt đã nghiêng
         Vector3 Off(int idx, float o) { return rights[idx] * (cosB[idx] * o) + Vector3.up * (sinB[idx] * o); }
 
+        // UV mặt đường: across 0..1 từ mép trái sang phải, distM là quãng đường tính theo mét
+        float tl = ResolveTileLength();
+        Vector2 RoadUV(float across, float distM)
+        {
+            float a = flipU ? 1f - across : across;
+            float l = distM / tl;
+            if (flipV) l = -l;
+            Vector2 uv = rotate90 ? new Vector2(l, a) : new Vector2(a, l);
+            return uv + uvOffset;
+        }
+
         int per = Mathf.Max(10, samplesPerChunk);
         int chunks = Mathf.Max(1, Mathf.CeilToInt((n - 1) / (float)per));
         var road = new MeshData[chunks];
@@ -103,14 +142,19 @@ public class TrackMeshBuilder : MonoBehaviour
         for (int c = 0; c < chunks; c++) { road[c] = new MeshData(); walls[c] = new MeshData(); }
 
         float hw = roadWidth * 0.5f;
+        float wt = Mathf.Max(0.5f, wallTileLength);
+        float hv = (wallHeight + 0.3f) / wt, tv = wallThickness / wt;
+
         for (int i = 0; i < n - 1; i++)
         {
             int c = Mathf.Min(i / per, chunks - 1);
             Vector3 La = pts[i] + Off(i, -hw), Ra = pts[i] + Off(i, hw);
             Vector3 Lb = pts[i + 1] + Off(i + 1, -hw), Rb = pts[i + 1] + Off(i + 1, hw);
-            road[c].AddQuad(La, Lb, Rb, Ra, Vector3.up);
+            road[c].AddQuad(La, Lb, Rb, Ra, Vector3.up,
+                            RoadUV(0f, cum[i]), RoadUV(0f, cum[i + 1]), RoadUV(1f, cum[i + 1]), RoadUV(1f, cum[i]));
 
             if (!buildWalls) continue;
+            float u0 = cum[i] / wt, u1 = cum[i + 1] / wt;
             for (int s = -1; s <= 1; s += 2)
             {
                 float inner = s * hw;
@@ -124,9 +168,12 @@ public class TrackMeshBuilder : MonoBehaviour
                 Vector3 ot1 = pts[i + 1] + Off(i + 1, outer) + Vector3.up * wallHeight;
                 Vector3 ob1 = pts[i + 1] + Off(i + 1, outer) + Vector3.down * 0.3f;
 
-                walls[c].AddQuad(ib0, ib1, it1, it0, -rights[i] * s);
-                walls[c].AddQuad(it0, it1, ot1, ot0, Vector3.up);
-                walls[c].AddQuad(ot0, ot1, ob1, ob0, rights[i] * s);
+                walls[c].AddQuad(ib0, ib1, it1, it0, -rights[i] * s,
+                                 new Vector2(u0, 0f), new Vector2(u1, 0f), new Vector2(u1, hv), new Vector2(u0, hv));
+                walls[c].AddQuad(it0, it1, ot1, ot0, Vector3.up,
+                                 new Vector2(u0, 0f), new Vector2(u1, 0f), new Vector2(u1, tv), new Vector2(u0, tv));
+                walls[c].AddQuad(ot0, ot1, ob1, ob0, rights[i] * s,
+                                 new Vector2(u0, hv), new Vector2(u1, hv), new Vector2(u1, 0f), new Vector2(u0, 0f));
             }
         }
 
@@ -143,7 +190,8 @@ public class TrackMeshBuilder : MonoBehaviour
                 tris += walls[c].tris.Count / 3;
             }
         }
-        Debug.Log("[TrackMeshBuilder] Đã dựng đường: " + n + " mặt cắt, " + chunks + " đoạn, " + tris + " tam giác. Bank tối đa " + maxAbs.ToString("0.0") + " độ.");
+        Debug.Log("[TrackMeshBuilder] Đã dựng đường: " + n + " mặt cắt, " + chunks + " đoạn, " + tris + " tam giác. Bank tối đa "
+                  + maxAbs.ToString("0.0") + " độ. Texture lặp mỗi " + tl.ToString("0.0") + " m dọc đường.");
     }
 
     public List<Vector3> SamplePath()
@@ -284,6 +332,7 @@ public class TrackMeshBuilder : MonoBehaviour
 
         Mesh mesh = new Mesh { name = childName + "Mesh", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
         mesh.SetVertices(local);
+        mesh.SetUVs(0, d.uvs);
         mesh.SetTriangles(d.tris, 0);
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
