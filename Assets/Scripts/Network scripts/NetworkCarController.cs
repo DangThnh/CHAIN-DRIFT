@@ -161,6 +161,7 @@ public class NetworkCarController : NetworkBehaviour
     [Networked] private TickTimer OilTimer { get; set; }
 
     private float nextPadTime, padFxTimer;
+    public float oilMaxSteerAngle = 20f;    // góc đánh lái tối đa khi trượt dầu (độ). Bình thường là maxWheelTurnAngle
 
     //POWER UP SUNG!!!
     [Header("Power-Ups: GUNS")]
@@ -669,7 +670,7 @@ public class NetworkCarController : NetworkBehaviour
             {
                 padFxTimer = 0.04f;
                 CombatVFX.Sparks(transform.TransformPoint(0f, 0.4f, -2f), -transform.forward, 3);
-                if (HasInputAuthority) CameraShake.Add(0.025f);
+                //if (HasInputAuthority) CameraShake.Add(0.025f);
             }
         }
 
@@ -845,7 +846,9 @@ public class NetworkCarController : NetworkBehaviour
 
         float directionMultiplier = Mathf.Sign(forwardSpeed);
         float speedMultiplier = turnCurve != null && turnCurve.length > 0 ? turnCurve.Evaluate(currentSpeedKmh / maxSpeedKmh) : 1f;
-        rb.AddRelativeTorque(Vector3.up * steerInput * turnStrength * directionMultiplier * speedMultiplier, ForceMode.Acceleration);
+        float steerEff = steerInput;
+        if (IsOiled) steerEff *= Mathf.Clamp01(oilMaxSteerAngle / Mathf.Max(1f, maxWheelTurnAngle));
+        rb.AddRelativeTorque(Vector3.up * steerEff * turnStrength * directionMultiplier * speedMultiplier, ForceMode.Acceleration);
     }
 
     //ma sát đường
@@ -866,6 +869,7 @@ public class NetworkCarController : NetworkBehaviour
         float forwardSpeed = Vector3.Dot(transform.forward, rb.linearVelocity);
         float wheelSpinAmount = (forwardSpeed * 360f / (Mathf.PI * (wheelRadius * 2))) * Time.deltaTime;
         currentWheelSpin = (currentWheelSpin + wheelSpinAmount) % 360f;
+        float maxSteerVis = IsOiled ? Mathf.Min(maxWheelTurnAngle, oilMaxSteerAngle) : maxWheelTurnAngle;
 
         for (int i = 0; i < wheelMeshes.Length; i++)
         {
@@ -902,7 +906,7 @@ public class NetworkCarController : NetworkBehaviour
             wheelMeshes[i].localPosition = Vector3.Lerp(wheelMeshes[i].localPosition, targetLocalPos, 25f * Time.deltaTime);
 
             // Xoay bánh xe (Lăn và Rẽ)
-            float targetSteerAngle = (i == 0 || i == 1) ? (steerInput * maxWheelTurnAngle) : 0f;
+            float targetSteerAngle = (i == 0 || i == 1) ? (steerInput * maxSteerVis) : 0f;
             wheelMeshes[i].localRotation = Quaternion.Euler(currentWheelSpin, targetSteerAngle, 0f);
         }
     }
@@ -1462,6 +1466,7 @@ public class NetworkCarController : NetworkBehaviour
     //Các hàm bẫy địa hình 
 
     public bool IsOiled { get { return IsReady && (OilTimer.RemainingTime(Runner) ?? 0f) > 0f; } }
+    public bool IsPadBoosting { get { return IsReady && (PadBoostTimer.RemainingTime(Runner) ?? 0f) > 0f; } }
 
     // Host: gờ tăng tốc gọi
     public void ServerApplyBoostPad(float seconds, float accel)

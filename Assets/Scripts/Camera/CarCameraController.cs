@@ -68,6 +68,19 @@ public class CarCameraController : MonoBehaviour
     private float deathAngle, returnBlend;
     private Quaternion cinRot;
 
+    [Header("Gờ tăng tốc: hiệu ứng camera")]
+    public float boostShakeLevel = 0.5f;     // mức rung (0..1) giữ suốt thời gian tăng tốc
+    public float boostFovAdd = 8f;           // mở rộng FOV (độ)
+    public float boostBlendSpeed = 5f;
+
+    [Header("Vũng dầu: camera lệch trục")]
+    public float oilSwayYaw = 16f;           // độ lệch quanh xe (độ)
+    public float oilSwayRoll = 4f;           // nghiêng camera (độ)
+    public float oilSwaySpeed = 2.3f;        // rad/giây
+    public float oilBlendSpeed = 3.5f;
+
+    float boostBlend, oilBlend;
+
     void Start()
     {
         mainCam = GetComponentInChildren<Camera>();
@@ -206,6 +219,12 @@ public class CarCameraController : MonoBehaviour
         smoothedSpeed = Mathf.Lerp(smoothedSpeed, actualSpeed, 3f * Time.deltaTime);
         float speedRatio = Mathf.Clamp01(smoothedSpeed / maxSpeedKmh);
 
+        bool boosting = carNetworkCtrl != null && carNetworkCtrl.IsReady && !carNetworkCtrl.IsDead && carNetworkCtrl.IsPadBoosting;
+        bool oiled = carNetworkCtrl != null && carNetworkCtrl.IsReady && !carNetworkCtrl.IsDead && carNetworkCtrl.IsOiled;
+        boostBlend = Mathf.MoveTowards(boostBlend, boosting ? 1f : 0f, boostBlendSpeed * Time.deltaTime);
+        oilBlend = Mathf.MoveTowards(oilBlend, oiled ? 1f : 0f, oilBlendSpeed * Time.deltaTime);
+        if (boosting) CameraShake.Trauma = Mathf.Max(CameraShake.Trauma, boostShakeLevel);
+
         smoothedY = Mathf.Lerp(smoothedY, carTarget.position.y, verticalDamp * Time.deltaTime);
         Vector3 basePos = new Vector3(carTarget.position.x, smoothedY, carTarget.position.z);
 
@@ -245,11 +264,16 @@ public class CarCameraController : MonoBehaviour
             }
             currentSwingAngle = Mathf.Lerp(currentSwingAngle, targetSwingAngle, swingSmoothSpeed * Time.deltaTime);
 
-            Quaternion driveRotation = Quaternion.Euler(currentMouseTilt, currentSwingAngle + carTarget.eulerAngles.y, 0);
+            float oilYaw = oilBlend > 0.001f
+             ? (Mathf.Sin(Time.time * oilSwaySpeed) * 0.7f + Mathf.Sin(Time.time * oilSwaySpeed * 2.3f + 1.7f) * 0.3f) * oilSwayYaw * oilBlend
+             : 0f;
+            Quaternion driveRotation = Quaternion.Euler(currentMouseTilt, currentSwingAngle + carTarget.eulerAngles.y + oilYaw, 0);
             transform.position = basePos - (driveRotation * Vector3.forward * finalDistance) + (Vector3.up * finalHeight);
 
             Vector3 targetLookAt = basePos + (Vector3.up * lookAtHeightOffset);
             transform.LookAt(targetLookAt);
+            if (oilBlend > 0.001f)
+                transform.rotation *= Quaternion.Euler(0f, 0f, Mathf.Sin(Time.time * oilSwaySpeed * 0.8f + 0.9f) * oilSwayRoll * oilBlend);
 
             // ĐỒNG BỘ GÓC CHUỘT: Luôn bám sát hướng đầu xe đang chạy
             // Khi ăn súng, góc chuột lập tức nhìn về phía trước mượt mà, KHÔNG BỊ QUAY NGƯỢC!
@@ -267,7 +291,7 @@ public class CarCameraController : MonoBehaviour
 
         if (mainCam != null)
         {
-            mainCam.fieldOfView = Mathf.Lerp(minFOV, maxFOV, speedRatio);
+            mainCam.fieldOfView = Mathf.Lerp(minFOV, maxFOV, speedRatio) + boostFovAdd * boostBlend;
         }
 
         ApplyShake();

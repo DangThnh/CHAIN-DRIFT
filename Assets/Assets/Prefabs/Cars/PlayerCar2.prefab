@@ -1536,6 +1536,10 @@ MonoBehaviour:
   crashSlowSeconds: 1
   crashSlowSpeedFactor: 0.65
   crashSlowResponse: 8
+  oilGrip: 0.02
+  padSpeedCapMul: 1.6
+  overspeedBleed: 12
+  oilMaxSteerAngle: 20
   crosshairUI: {fileID: 4902179841844739271}
   gunTurretObj: {fileID: 7611702678249049980}
   gunFirePoint: {fileID: 3329362803543722483}
