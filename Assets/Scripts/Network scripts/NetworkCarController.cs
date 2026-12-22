@@ -160,8 +160,25 @@ public class NetworkCarController : NetworkBehaviour
     [Networked] private float PadBoostPower { get; set; }
     [Networked] private TickTimer OilTimer { get; set; }
 
+    [Header("Dầu trượt: lệch hướng ngẫu nhiên")]
+    public float oilDriftSteer = 0.45f;
+    public Vector2 oilFlipInterval = new Vector2(0.35f, 0.9f);
+    [Networked] public int OilDir { get; set; }
+    private float nextOilFlip;
+
     private float nextPadTime, padFxTimer;
     public float oilMaxSteerAngle = 20f;    // góc đánh lái tối đa khi trượt dầu (độ). Bình thường là maxWheelTurnAngle
+
+    [Header("Rơi khỏi đường và hồi sinh")]
+    public bool fallRespawn = true;
+    public float fallDepth = 10f;
+    public float fallOffTrackDepth = 4f;
+    public float fallOffTrackDistance = 12f;    // đặt lớn hơn nửa bề rộng đường + tường
+    public float fallPenaltyHealth = 20f;
+    public float respawnBackDistance = 100f;
+    public float respawnLateral = 4f;
+    public float respawnLift = 2.5f;
+    private int fallHint;
 
     //POWER UP SUNG!!!
     [Header("Power-Ups: GUNS")]
@@ -385,6 +402,7 @@ public class NetworkCarController : NetworkBehaviour
         }
 
         bodyTouchResetTimer -= Runner.DeltaTime;
+        if (Object.HasStateAuthority) ServerFallCheck();
         if (bodyTouchResetTimer <= 0) isBodyTouchingGround = false;
 
         // 1. ĐỌC DỮ LIỆU INPUT
@@ -847,7 +865,11 @@ public class NetworkCarController : NetworkBehaviour
         float directionMultiplier = Mathf.Sign(forwardSpeed);
         float speedMultiplier = turnCurve != null && turnCurve.length > 0 ? turnCurve.Evaluate(currentSpeedKmh / maxSpeedKmh) : 1f;
         float steerEff = steerInput;
-        if (IsOiled) steerEff *= Mathf.Clamp01(oilMaxSteerAngle / Mathf.Max(1f, maxWheelTurnAngle));
+        if (IsOiled)
+        {
+            steerEff *= Mathf.Clamp01(oilMaxSteerAngle / Mathf.Max(1f, maxWheelTurnAngle));
+            steerEff = Mathf.Clamp(steerEff + (OilDir == 0 ? 1 : OilDir) * oilDriftSteer, -1f, 1f);
+        }
         rb.AddRelativeTorque(Vector3.up * steerEff * turnStrength * directionMultiplier * speedMultiplier, ForceMode.Acceleration);
     }
 
@@ -1193,28 +1215,82 @@ public class NetworkCarController : NetworkBehaviour
         IsDead = false;
         CurrentHealth = maxHealth;
         ApplyAliveState(true);
-
-        // TÌM XE HÀNG ĐỂ TÍNH TOÁN VỊ TRÍ HỒI SINH
-        CargoManager cargo = FindObjectOfType<CargoManager>();
-        if (cargo != null)
-        {
-            // Lấy vị trí cách đuôi xe hàng 100 mét
-            Vector3 spawnPos = cargo.transform.position - (cargo.transform.forward * 100f);
-            spawnPos.y += 3f; // Thả từ trên cao 3m xuống cho an toàn khỏi kẹt đất
-
-            // Dịch chuyển xe
-            rb.position = spawnPos;
-            rb.rotation = cargo.transform.rotation;
-        }
-        else
-        {
-            rb.position = new Vector3(0, 3, 0); // Dự phòng nếu ko thấy khối hàng
-        }
-
+        Vector3 pos; Quaternion rot;
+        ComputeSafeSpawn(out pos, out rot);
+        rb.position = pos;
+        rb.rotation = rot;
         rb.linearVelocity = Vector3.zero;
         rb.angularVelocity = Vector3.zero;
+    }
 
-        Debug.Log($"[{MyTeam}] ĐÃ HỒI SINH CÁCH XE HÀNG 100M!");
+    void ComputeSafeSpawn(out Vector3 pos, out Quaternion rot)
+    {
+        TrackPath tp = TrackPath.Instance;
+        Vector3 cargoPos = Vector3.zero;
+        bool haveCargo = false;
+        MatchManager mm = MatchManager.Instance;
+        if (mm != null && mm.CargoObject != null && mm.CargoObject.IsValid) { cargoPos = mm.CargoObject.transform.position; haveCargo = true; }
+        else
+        {
+            CargoManager cg = FindFirstObjectByType<CargoManager>();
+            if (cg != null) { cargoPos = cg.transform.position; haveCargo = true; }
+        }
+
+        if (tp != null && tp.Length > 0f && haveCargo)
+        {
+            int hint = 0;
+            float d = tp.ProjectDistance(cargoPos, ref hint);
+            float s = Mathf.Max(12f, d - respawnBackDistance);
+            Vector3 p = tp.GetPoint(s);
+            Vector3 f = tp.GetPoint(s + 3f) - p;
+            f.y = 0f;
+            if (f.sqrMagnitude < 0.01f) f = transform.forward;
+            f.Normalize();
+            p += Vector3.Cross(Vector3.up, f) * UnityEngine.Random.Range(-respawnLateral, respawnLateral);
+            pos = p + Vector3.up * respawnLift;
+            rot = Quaternion.LookRotation(f, Vector3.up);
+            return;
+        }
+        // dự phòng như cũ
+        pos = haveCargo ? cargoPos - transform.forward * 100f + Vector3.up * 3f : new Vector3(0f, 3f, 0f);
+        rot = transform.rotation;
+    }
+
+    void ServerFallCheck()
+    {
+        if (!fallRespawn || IsDead || (Runner.Tick.Raw % 3) != 0) return;
+        MatchManager mm = MatchManager.Instance;
+        if (mm == null || mm.State != MatchState.Playing) return;
+        TrackPath tp = TrackPath.Instance;
+        if (tp == null || tp.Length <= 0f) return;
+
+        Vector3 p = transform.position;
+        float d = tp.ProjectDistance(p, ref fallHint);
+        Vector3 c = tp.GetPoint(d);
+        float below = c.y - p.y;
+        float dx = p.x - c.x, dz = p.z - c.z;
+        float lat = Mathf.Sqrt(dx * dx + dz * dz);
+        bool lost = below > fallDepth || (below > fallOffTrackDepth && lat > fallOffTrackDistance);
+        if (!lost) return;
+
+        Debug.Log("[FALL] Xe rơi khỏi đường (thấp hơn " + below.ToString("0.0") + " m, cách đường tim " + lat.ToString("0.0") + " m). Hồi sinh.");
+        ServerFallRespawn();
+    }
+
+    void ServerFallRespawn()
+    {
+        ClearAllPowerUps();
+        DriftCharge = 0f;
+        HitFlashTimer = default; ImpactSlowTimer = default; PadBoostTimer = default; OilTimer = default;
+        if (tow != null) tow.RPC_ForceDetach();
+        CurrentHealth = Mathf.Max(1f, CurrentHealth - fallPenaltyHealth);
+
+        Vector3 pos; Quaternion rot;
+        ComputeSafeSpawn(out pos, out rot);
+        rb.position = pos;
+        rb.rotation = rot;
+        rb.linearVelocity = Vector3.zero;
+        rb.angularVelocity = Vector3.zero;
     }
 
     // ====================================================================
@@ -1236,7 +1312,7 @@ public class NetworkCarController : NetworkBehaviour
         Vector3 targetPoint = ray.GetPoint(200f);
 
         // Bắn tia từ Camera để tìm điểm trúng đạn
-        if (Physics.Raycast(ray, out RaycastHit hitInfo, 300f))
+        if (Physics.Raycast(ray, out RaycastHit hitInfo, 300f, ~0, QueryTriggerInteraction.Ignore))
         {
             // Bỏ qua nếu tia vô tình chạm vào chính cái xe của người đang bắn
             if (hitInfo.collider.transform.root != this.transform.root)
@@ -1276,7 +1352,7 @@ public class NetworkCarController : NetworkBehaviour
         Vector3 endPt = firePos + direction * 150f; byte kind = 0;
 
         // Quét một ống trụ bán kính 0.8m quét TẤT CẢ MỌI LAYER (Mask = -1)
-        if (Physics.SphereCast(rayStart, 0.8f, direction, out RaycastHit hit, 200f, -1))
+        if (Physics.SphereCast(rayStart, 0.8f, direction, out RaycastHit hit, 200f, -1, QueryTriggerInteraction.Ignore))
         {
             // IN LOG KIỂM TRA ĐẠN CHẠM VÀO ĐÂU
             Debug.Log($"<color=white>[HITSCAN] Đạn vừa va chạm vào: <b>{hit.collider.name}</b> (Tag: {hit.collider.tag})</color>");
@@ -1481,7 +1557,19 @@ public class NetworkCarController : NetworkBehaviour
     public void ServerSetOil(float seconds)
     {
         if (!Object.HasStateAuthority || !IsReady || IsDead) return;
-        if ((OilTimer.RemainingTime(Runner) ?? 0f) > seconds * 0.5f) return;   // tránh ghi mạng quá thường xuyên
+        float rem = OilTimer.RemainingTime(Runner) ?? 0f;
+        bool active = rem > 0f;
+        if (!active)
+        {
+            OilDir = UnityEngine.Random.value < 0.5f ? -1 : 1;
+            nextOilFlip = Time.time + UnityEngine.Random.Range(oilFlipInterval.x, oilFlipInterval.y);
+        }
+        else if (Time.time >= nextOilFlip)
+        {
+            if (UnityEngine.Random.value < 0.6f) OilDir = -OilDir;
+            nextOilFlip = Time.time + UnityEngine.Random.Range(oilFlipInterval.x, oilFlipInterval.y);
+        }
+        if (active && rem > seconds * 0.5f) return;   // tránh ghi mạng quá thường xuyên
         OilTimer = TickTimer.CreateFromSeconds(Runner, seconds);
     }
 

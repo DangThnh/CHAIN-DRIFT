@@ -81,6 +81,14 @@ public class CarCameraController : MonoBehaviour
 
     float boostBlend, oilBlend;
 
+    [Header("Camera không xuyên tường")]
+    public bool avoidWalls = true;
+    public LayerMask cameraCollisionMask;     // để trống = tự lấy TrackWall + Drivable
+    public float cameraRadius = 0.35f;
+    public float minCameraDistance = 1.2f;
+    public float clipRecoverSpeed = 2.5f;
+    float camClip = 1f;
+
     void Start()
     {
         mainCam = GetComponentInChildren<Camera>();
@@ -92,6 +100,8 @@ public class CarCameraController : MonoBehaviour
             currentTargetDistance = cameraViews[0].distance;
             currentTargetHeight = cameraViews[0].height;
         }
+
+        if (cameraCollisionMask.value == 0) cameraCollisionMask = LayerMask.GetMask("TrackWall", "Drivable");
 
         // Ẩn chuột lúc đầu
         //Cursor.lockState = CursorLockMode.Locked;
@@ -120,6 +130,21 @@ public class CarCameraController : MonoBehaviour
         carTarget = null;
         carRb = null;
         carNetworkCtrl = null;
+    }
+
+    Vector3 ClipToWalls(Vector3 pivot, Vector3 desired)
+    {
+        if (!avoidWalls || cameraCollisionMask.value == 0) return desired;
+        Vector3 dir = desired - pivot;
+        float dist = dir.magnitude;
+        if (dist < 0.5f) return desired;
+        dir /= dist;
+        float frac = 1f;
+        RaycastHit hit;
+        if (Physics.SphereCast(pivot, cameraRadius, dir, out hit, dist, cameraCollisionMask, QueryTriggerInteraction.Ignore))
+            frac = Mathf.Clamp01(Mathf.Max(minCameraDistance, hit.distance) / dist);
+        camClip = frac < camClip ? frac : Mathf.MoveTowards(camClip, frac, clipRecoverSpeed * Time.deltaTime);
+        return pivot + dir * (dist * camClip);
     }
 
     void Update()
@@ -246,6 +271,7 @@ public class CarCameraController : MonoBehaviour
 
             // Vị trí Camera: Đặt sau lưng xe dựa trên góc nhìn chuột (Dấu trừ để lùi ra sau)
             transform.position = basePos - (aimRotation * Vector3.forward * finalDistance) + (Vector3.up * finalHeight);
+            transform.position = ClipToWalls(basePos + Vector3.up * lookAtHeightOffset, transform.position);
 
             // Camera nhìn thẳng tắp theo hướng chuột
             transform.rotation = aimRotation;
@@ -269,6 +295,7 @@ public class CarCameraController : MonoBehaviour
              : 0f;
             Quaternion driveRotation = Quaternion.Euler(currentMouseTilt, currentSwingAngle + carTarget.eulerAngles.y + oilYaw, 0);
             transform.position = basePos - (driveRotation * Vector3.forward * finalDistance) + (Vector3.up * finalHeight);
+            transform.position = ClipToWalls(basePos + Vector3.up * lookAtHeightOffset, transform.position);
 
             Vector3 targetLookAt = basePos + (Vector3.up * lookAtHeightOffset);
             transform.LookAt(targetLookAt);
